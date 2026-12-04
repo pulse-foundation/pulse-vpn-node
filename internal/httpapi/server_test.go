@@ -13,7 +13,7 @@ import (
 func TestStatusAuthenticatesBeforeCheckingCore(t *testing.T) {
 	calls := 0
 	token := strings.Repeat("a", 64)
-	handler := New(token, false, func(context.Context) (string, error) { calls++; return "v1.19.33", nil })
+	handler := New(token, false, func(context.Context) (string, error) { calls++; return "v1.19.34", nil })
 	for _, auth := range []string{"", "Bearer wrong", "Basic " + token, "Bearer " + token + "extra"} {
 		req := httptest.NewRequest("GET", "/api/v1/status", nil)
 		req.Header.Set("Authorization", auth)
@@ -38,7 +38,7 @@ func TestStatusReadyAndDegraded(t *testing.T) {
 		{"ready", nil, 200, "ready"}, {"degraded", errors.New("secret child diagnostics"), 503, "degraded"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			handler := New("test-token", false, func(context.Context) (string, error) { return "v1.19.33", tc.err })
+			handler := New("test-token", false, func(context.Context) (string, error) { return "v1.19.34", tc.err })
 			req := httptest.NewRequest("GET", "/api/v1/status", nil)
 			req.Header.Set("Authorization", "Bearer test-token")
 			res := httptest.NewRecorder()
@@ -59,7 +59,7 @@ func TestStatusReadyAndDegraded(t *testing.T) {
 			if got.Status != tc.state || got.VPNConfigured {
 				t.Fatalf("unexpected status: %s", res.Body.String())
 			}
-			if tc.err == nil && got.Core.Version != "v1.19.33" {
+			if tc.err == nil && got.Core.Version != "v1.19.34" {
 				t.Fatal("missing core version")
 			}
 			if strings.Contains(res.Body.String(), "secret") {
@@ -89,7 +89,7 @@ func TestUnknownRouteAndWrongMethod(t *testing.T) {
 }
 
 func TestStatusReportsConfiguredVPNWithoutExposingSettings(t *testing.T) {
-	handler := New("test-token", true, func(context.Context) (string, error) { return "v1.19.33", nil })
+	handler := New("test-token", true, func(context.Context) (string, error) { return "v1.19.34", nil })
 	req := httptest.NewRequest("GET", "/api/v1/status", nil)
 	req.Header.Set("Authorization", "Bearer test-token")
 	res := httptest.NewRecorder()

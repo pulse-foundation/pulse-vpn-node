@@ -97,7 +97,7 @@ func TestReadyRejectsPortClaimedDuringCoreValidation(t *testing.T) {
 		_ = r.p.Stop(stop)
 	}()
 	controller := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		_, _ = w.Write([]byte(`{"version":"v1.19.33"}`))
+		_, _ = w.Write([]byte(`{"version":"` + Version + `"}`))
 	}))
 	defer controller.Close()
 	r.p.controller = NewController(controller.URL, "synthetic-token")

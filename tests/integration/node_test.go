@@ -159,7 +159,7 @@ func waitNodeConfigured(t *testing.T, read func() string, configured bool) {
 			VPNConfigured bool
 			Core          struct{ Version string }
 		}](t, read())
-		if status.Status == "ready" && status.VPNConfigured == configured && status.Core.Version == "v1.19.33" {
+		if status.Status == "ready" && status.VPNConfigured == configured && status.Core.Version == "v1.19.34" {
 			return
 		}
 		if time.Now().After(deadline) {

@@ -289,7 +289,7 @@ func TestBufferConcurrentPublishAndRead(t *testing.T) {
 
 func TestBufferOwnsRuntimeMetadata(t *testing.T) {
 	b := testBuffer(t)
-	info := &RuntimeInfo{CoreState: "running", CoreVersion: "1.19.33", UserState: "applied"}
+	info := &RuntimeInfo{CoreState: "running", CoreVersion: "1.19.34", UserState: "applied"}
 	publishSample(t, b, Sample{Kind: "runtime", Runtime: info})
 	info.CoreState = "failed"
 	latest := b.Latest("runtime", time.Minute)
@@ -297,7 +297,7 @@ func TestBufferOwnsRuntimeMetadata(t *testing.T) {
 		t.Fatal("caller modified runtime metadata")
 	}
 	latest.Sample.Runtime.CoreVersion = "changed"
-	if p := bufferPage(t, b, "", 0, 1); p.Records[0].Runtime.CoreVersion != "1.19.33" {
+	if p := bufferPage(t, b, "", 0, 1); p.Records[0].Runtime.CoreVersion != "1.19.34" {
 		t.Fatal("reader modified runtime metadata")
 	}
 	if err := b.Publish(Sample{Kind: "runtime", Runtime: &RuntimeInfo{CoreVersion: strings.Repeat("v", 129)}}); err == nil {

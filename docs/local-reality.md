@@ -1,12 +1,12 @@
 # Local VLESS + REALITY
 
 The agent supports one VLESS listener over raw TCP, with REALITY and `xtls-rprx-vision` for every
-configured user. Server and test client use unmodified Mihomo v1.19.33. The standard Compose
+configured user. Server and test client use unmodified Mihomo v1.19.34. The standard Compose
 launch includes PostgreSQL-backed [live users](live-users.md); direct file-only startup also remains supported.
 
 ## Reproducible connection test
 
-From the repository root, with Docker Compose and Go 1.27.3 available:
+From the repository root, with Docker Compose and Go 1.27.4 available:
 
 ```sh
 go test -tags=integration -count=1 -timeout=30m -v ./tests/integration -run '^TestNode/Reality$'

@@ -386,9 +386,9 @@ being accepted into the image.
 
 - [Go module layout](https://go.dev/doc/modules/layout): basis for `cmd` and `internal`.
 - [Go conventions](go-conventions.md): language and verification guidance.
-- [Mihomo config API, v1.19.33](https://github.com/MetaCubeX/mihomo/blob/v1.19.33/hub/route/configs.go).
-- [Mihomo listener replacement, v1.19.33](https://github.com/MetaCubeX/mihomo/blob/v1.19.33/listener/listener.go).
-- [Mihomo connection snapshots, v1.19.33](https://github.com/MetaCubeX/mihomo/blob/v1.19.33/hub/route/connections.go).
+- [Mihomo config API, v1.19.34](https://github.com/MetaCubeX/mihomo/blob/v1.19.34/hub/route/configs.go).
+- [Mihomo listener replacement, v1.19.34](https://github.com/MetaCubeX/mihomo/blob/v1.19.34/listener/listener.go).
+- [Mihomo connection snapshots, v1.19.34](https://github.com/MetaCubeX/mihomo/blob/v1.19.34/hub/route/connections.go).
 
 ### Durable traffic export identity
 

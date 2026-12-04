@@ -10,7 +10,7 @@ import (
 	"time"
 )
 
-const Version = "v1.19.33"
+const Version = "v1.19.34"
 
 type Controller struct {
 	url, secret string

@@ -47,7 +47,7 @@ func liveProcess(t *testing.T, handler http.HandlerFunc) (*Process, *node.VLESS,
 	t.Helper()
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if r.URL.Path == "/version" {
-			w.Write([]byte(`{"version":"v1.19.33"}`))
+			w.Write([]byte(`{"version":"` + Version + `"}`))
 			return
 		}
 		handler(w, r)

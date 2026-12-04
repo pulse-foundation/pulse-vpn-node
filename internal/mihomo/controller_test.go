@@ -13,7 +13,8 @@ func TestControllerVersionAuthenticatesAndValidates(t *testing.T) {
 		code       int
 		ok         bool
 	}{
-		{"pinned", `{"version":"v1.19.33"}`, 200, true},
+		{"pinned", `{"version":"v1.19.34"}`, 200, true},
+		{"previous version", `{"version":"v1.19.33"}`, 200, false},
 		{"other version", `{"version":"v1.0.0"}`, 200, false},
 		{"bad JSON", `garbage`, 200, false},
 		{"denied", `secret diagnostics`, 401, false},
@@ -32,7 +33,7 @@ func TestControllerVersionAuthenticatesAndValidates(t *testing.T) {
 			if (err == nil) != tc.ok {
 				t.Fatalf("unexpected result: %q %v", v, err)
 			}
-			if tc.ok && v != "v1.19.33" {
+			if tc.ok && v != "v1.19.34" {
 				t.Fatalf("version=%q", v)
 			}
 		})

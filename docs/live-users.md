@@ -1,7 +1,7 @@
 # Live user management
 
 Managed connection and user state require the node's own PostgreSQL database. A fresh managed node
-may start idle with no VPN listener. Mihomo v1.19.33 remains the only adapter. The API commits desired state; an
+may start idle with no VPN listener. Mihomo v1.19.34 remains the only adapter. The API commits desired state; an
 application-owned reconciler validates and reloads the running core, without restarting its process.
 Changing users recreates the VLESS listener internally: established unrelated TCP/UDP sessions are
 tested for continuity, but a simultaneous new handshake may need to retry during listener replacement.

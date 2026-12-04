@@ -1,7 +1,7 @@
 # Approximate per-user traffic
 
 Traffic accounting is available in PostgreSQL-managed mode. It uses the existing pinned Mihomo
-v1.19.33, with no core patches, process reloads, or additional public controller ports.
+v1.19.34, with no core patches, process reloads, or additional public controller ports.
 Run the explicit `migrate` command before starting the updated agent (the managed Compose migration
 service does this). Migration `002_traffic.sql` adds totals and checkpoints without modifying `001_users.sql`.
 Use the same local managed setup described in [live users](live-users.md).
@@ -28,7 +28,7 @@ consumers do not silently lose integer precision. The OpenAPI contract is in `ap
 
 Upload means client to destination; download means destination to client. These are Mihomo-observed
 TCP/UDP payload bytes, not VPS interface traffic or a billable wire-byte total. The direction comes
-from the pinned [Mihomo trackers](https://github.com/MetaCubeX/mihomo/blob/v1.19.33/tunnel/statistic/tracker.go).
+from the pinned [Mihomo trackers](https://github.com/MetaCubeX/mihomo/blob/v1.19.34/tunnel/statistic/tracker.go).
 
 `observedAt` identifies the last successfully persisted sample; `null` means no sample for the current
 core generation. `state` is `starting`, `collecting` or `degraded`. A failed poll/commit reports a generic

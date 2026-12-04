@@ -21,8 +21,8 @@ before the node starts. Users, traffic and telemetry do not require separate Com
 The agent retains its low-level idle/file-only modes, but these are not the standard launch path.
 
 Requires Docker with **Compose 2.24.4 or newer** (`!override` / `!reset` support).
-Running the node needs no host Go installation; integration tests require Go 1.27.3.
-Go 1.27.3, Mihomo v1.19.33 and image inputs are pinned;
+Running the node needs no host Go installation; integration tests require Go 1.27.4.
+Go 1.27.4, Mihomo v1.19.34 and image inputs are pinned;
 see [dependencies](docs/dependencies.md). GitHub Actions publishes versioned multi-platform images
 to `ghcr.io/pulse-foundation/pulse-vpn-node` when a release is published. Select an explicit release
 tag via `PULSE_NODE_IMAGE`; use `pulse-vpn-node:local` for a local source build.
@@ -111,7 +111,7 @@ docker compose -f compose.yaml -f compose.dev.yaml up --wait
 docker compose -f compose.yaml -f compose.dev.yaml exec node pulse-vpn-node status
 ```
 
-Expected status includes `status: ready`, `vpnConfigured: true`, and core version `v1.19.33`.
+Expected status includes `status: ready`, `vpnConfigured: true`, and core version `v1.19.34`.
 The API is at `127.0.0.1:18080` and VPN at `127.0.0.1:18443`. Override host ports with
 `PULSE_NODE_PORT` and `PULSE_NODE_VPN_PORT`. Dev keeps failures visible instead of restarting them.
 

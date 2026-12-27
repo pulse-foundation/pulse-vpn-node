@@ -57,7 +57,7 @@ func (r *registry) ServeHTTP(w http.ResponseWriter, req *http.Request) {
 }
 
 func (r *registry) authorize(ctx context.Context, password string) string {
-	hash, err := node.Hysteria2Hash(password)
+	hash, err := node.PasswordHash(password)
 	if err != nil {
 		return ""
 	}

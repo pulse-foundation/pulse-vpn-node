@@ -13,11 +13,11 @@ import (
 
 func TestRenderVLESSRealityAndIdle(t *testing.T) {
 	vpn := &node.VLESS{Listen: "0.0.0.0", Port: 8443, Users: []node.User{{Name: "local", UUID: "f47ac10b-58cc-4372-a567-0e02b2c3d479"}}, Reality: node.Reality{Destination: "target:8443", PrivateKey: base64.RawURLEncoding.EncodeToString([]byte(strings.Repeat("k", 32))), ShortIDs: []string{"abcd"}, ServerNames: []string{"target.test"}}}
-	raw, err := render("127.0.0.1:19090", "controller-secret", vpn, listenerPrefix+"1")
+	raw, err := render("127.0.0.1:19090", "controller-secret", vpn.TCP(), listenerPrefix+"1", tlsLeaf{})
 	if err != nil {
 		t.Fatal(err)
 	}
-	second, err := render("127.0.0.1:19090", "controller-secret", vpn, listenerPrefix+"1")
+	second, err := render("127.0.0.1:19090", "controller-secret", vpn.TCP(), listenerPrefix+"1", tlsLeaf{})
 	if err != nil || !bytes.Equal(raw, second) {
 		t.Fatal("render is not deterministic")
 	}
@@ -47,7 +47,7 @@ func TestRenderVLESSRealityAndIdle(t *testing.T) {
 	if l.Type != "vless" || l.Port != 8443 || len(l.Users) != 1 || l.Users[0].Flow != "xtls-rprx-vision" || l.Users[0].UUID != vpn.Users[0].UUID || l.Reality.PrivateKey != vpn.Reality.PrivateKey || l.Reality.Dest != "target:8443" || len(l.Reality.ShortIDs) != 1 {
 		t.Fatal("missing VLESS/REALITY settings")
 	}
-	idle, err := render("127.0.0.1:19090", "controller-secret", nil, "")
+	idle, err := render("127.0.0.1:19090", "controller-secret", nil, "", tlsLeaf{})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -55,12 +55,12 @@ func TestRenderVLESSRealityAndIdle(t *testing.T) {
 		t.Fatal("idle config has listener")
 	}
 	vpn.Transport = node.ConnectionTransport{Type: "unsupported"}
-	if _, err := render("127.0.0.1:19090", "controller-secret", vpn, listenerPrefix+"1"); err == nil {
+	if _, err := render("127.0.0.1:19090", "controller-secret", vpn.TCP(), listenerPrefix+"1", tlsLeaf{}); err == nil {
 		t.Fatal("unknown transport rendered as RAW")
 	}
 	vpn.Transport = node.ConnectionTransport{}
 	vpn.Reality.PrivateKey = ""
-	if _, err := render("127.0.0.1:19090", "controller-secret", vpn, listenerPrefix+"1"); err == nil {
+	if _, err := render("127.0.0.1:19090", "controller-secret", vpn.TCP(), listenerPrefix+"1", tlsLeaf{}); err == nil {
 		t.Fatal("invalid REALITY rendered as plaintext")
 	}
 }
@@ -80,7 +80,7 @@ func TestRenderAuthorizesOnlyCurrentInboundUsers(t *testing.T) {
 					}
 				}
 			}
-			raw, err := render("127.0.0.1:19090", "controller-secret", &snapshot, listenerPrefix+"1")
+			raw, err := render("127.0.0.1:19090", "controller-secret", snapshot.TCP(), listenerPrefix+"1", tlsLeaf{})
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -101,7 +101,7 @@ func TestRenderAuthorizesOnlyCurrentInboundUsers(t *testing.T) {
 			}
 			expected := make([]string, 0, len(names)+1)
 			for _, name := range names {
-				expected = append(expected, "AND,((IN-NAME,pulse-vless-1),(IN-USER,"+name+")),DIRECT")
+				expected = append(expected, "AND,((IN-NAME,pulse-tcp-1),(IN-USER,"+name+")),DIRECT")
 			}
 			expected = append(expected, "MATCH,REJECT")
 			if !slices.Equal(got.Rules, expected) {
@@ -116,7 +116,7 @@ func TestRenderAuthorizesOnlyCurrentInboundUsers(t *testing.T) {
 
 func TestRenderXHTTPOnly(t *testing.T) {
 	vpn := &node.VLESS{Listen: "0.0.0.0", Port: 8443, Users: []node.User{{Name: "local", UUID: "f47ac10b-58cc-4372-a567-0e02b2c3d479"}}, Reality: node.Reality{Destination: "target:8443", PrivateKey: base64.RawURLEncoding.EncodeToString([]byte(strings.Repeat("k", 32))), ShortIDs: []string{"abcd"}, ServerNames: []string{"target.test"}}, Transport: node.ConnectionTransport{Type: "xhttp", Mode: "auto", Path: "/test/"}}
-	data, err := render("127.0.0.1:19090", "controller-secret", vpn, listenerPrefix+"2")
+	data, err := render("127.0.0.1:19090", "controller-secret", vpn.TCP(), listenerPrefix+"2", tlsLeaf{})
 	if err != nil {
 		t.Fatal(err)
 	}

@@ -2,14 +2,14 @@ openapi: 3.0.3
 info:
   title: Pulse VPN Node
   version: 0.1.0
-  description: Agent/core readiness and managed VLESS + REALITY with optional Hysteria 2 and shared live users.
+  description: Agent/core readiness and managed VLESS + REALITY or AnyTLS with optional Hysteria 2 and shared live users.
 security:
   - nodeToken: []
 paths:
   /api/v1/connection:
     get:
       operationId: getConnection
-      summary: Read the verified and desired VLESS connection
+      summary: Read the verified and desired TCP connection
       description: Managed nodes share one revision with users. File-only nodes return zero revisions and the startup descriptor in both fields.
       responses:
         '200':
@@ -80,11 +80,66 @@ paths:
           description: Stale revision, different connection settings, or changed idempotent request
         '503':
           description: Managed connection state unavailable
+  /api/v1/connection/tcp:
+    put:
+      operationId: changeTCPConnection
+      summary: Create or replace the sole managed TCP listener
+      description: Preserves policy, user identities, accounting, retained trust material and the independent UDP listener. An exact retry returns the original operation. A replacement can close existing TCP flows.
+      parameters:
+        - $ref: '#/components/parameters/IdempotencyKey'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              oneOf:
+                - type: object
+                  additionalProperties: false
+                  required: [expectedRevision, protocol, listenPort, transport]
+                  properties:
+                    expectedRevision: {type: integer, format: int64, minimum: 1}
+                    protocol: {type: string, enum: [vless]}
+                    listenPort: {type: integer, minimum: 1, maximum: 65535}
+                    transport: {$ref: '#/components/schemas/TransportInput'}
+                    reality:
+                      type: object
+                      description: Required on first VLESS creation. If supplied later, must match the retained settings.
+                      additionalProperties: false
+                      required: [destination, serverNames]
+                      properties:
+                        destination: {type: string}
+                        serverNames: {type: array, minItems: 1, maxItems: 16, items: {type: string}}
+                - type: object
+                  additionalProperties: false
+                  required: [expectedRevision, protocol, listenPort, ip]
+                  properties:
+                    expectedRevision: {type: integer, format: int64, minimum: 1}
+                    protocol: {type: string, enum: [anytls]}
+                    listenPort: {type: integer, minimum: 1, maximum: 65535}
+                    ip: {type: string, description: Literal public IPv4 or IPv6. Cannot change while active.}
+                    credentials:
+                      type: array
+                      maxItems: 1024
+                      description: Include all missing passwords, including disabled users. Existing credentials must match.
+                      items:
+                        type: object
+                        additionalProperties: false
+                        required: [name, uuid, anytlsPassword]
+                        properties:
+                          name: {type: string, pattern: '^[a-zA-Z0-9_-]{1,64}$'}
+                          uuid: {type: string, format: uuid, writeOnly: true}
+                          anytlsPassword: {$ref: '#/components/schemas/AnyTLSPassword'}
+      responses:
+        '202': {$ref: '#/components/responses/AcceptedOperation'}
+        '400': {description: Invalid settings, incomplete first creation or reserved port}
+        '401': {description: Missing or invalid bearer token}
+        '409': {description: Revision, idempotency, credentials, address or recovery conflict}
+        '503': {description: Managed connection state unavailable}
   /api/v1/connection/transport:
     put:
       operationId: changeConnectionTransport
       summary: Replace the transport for all accesses on the existing listener
-      description: Preserves the port, REALITY material and users. An explicit rollback uses the same operation with the current revision. Existing flows may close.
+      description: Requires active VLESS. Preserves the port, REALITY material and users. An explicit rollback uses the same operation with the current revision. Existing flows may close.
       parameters:
         - $ref: '#/components/parameters/IdempotencyKey'
       requestBody:
@@ -202,8 +257,8 @@ paths:
         '503': {description: Management unavailable}
     put:
       operationId: changeHysteria2
-      summary: Enable or disable Hysteria 2 alongside the existing VLESS listener
-      description: Requires a managed VLESS connection. Enabling requires a literal server IP and a password for every current user including disabled users. Submit missing credentials atomically. Disabling retains the CA and credentials.
+      summary: Enable or disable Hysteria 2 alongside the existing TCP listener
+      description: Requires a managed TCP connection. Enabling requires a literal server IP and a password for every current user including disabled users. Submit missing credentials atomically. Disabling retains the CA and credentials.
       parameters:
         - $ref: '#/components/parameters/IdempotencyKey'
       requestBody:
@@ -350,6 +405,8 @@ paths:
               additionalProperties: false
               required: [enabled, expectedRevision]
               properties:
+                anytlsPassword:
+                  $ref: '#/components/schemas/AnyTLSPassword'
                 hysteria2Password:
                   $ref: '#/components/schemas/Hysteria2Password'
                 accessPolicy:
@@ -437,6 +494,8 @@ paths:
                   type: integer
                   format: int64
                   minimum: 1
+                anytlsPassword:
+                  $ref: '#/components/schemas/AnyTLSPassword'
                 hysteria2Password:
                   $ref: '#/components/schemas/Hysteria2Password'
                 accessPolicy:
@@ -517,6 +576,11 @@ components:
       type: http
       scheme: bearer
   schemas:
+    AnyTLSPassword:
+      type: string
+      pattern: '^[A-Za-z0-9_-]{43}$'
+      writeOnly: true
+      description: Independent 32 random bytes, encoded as canonical unpadded base64url. Required on creation and rotation while AnyTLS is active. Never reuse a previous credential.
     Hysteria2Password:
       type: string
       pattern: '^[A-Za-z0-9_-]{43}$'
@@ -539,6 +603,24 @@ components:
           properties:
             type: {type: string, enum: [raw]}
     Connection:
+      oneOf:
+        - $ref: '#/components/schemas/VLESSConnection'
+        - $ref: '#/components/schemas/AnyTLSConnection'
+    AnyTLSConnection:
+      type: object
+      additionalProperties: false
+      required: [protocol, listenPort, tls]
+      properties:
+        protocol: {type: string, enum: [anytls]}
+        listenPort: {type: integer, minimum: 1, maximum: 65535}
+        tls:
+          type: object
+          additionalProperties: false
+          required: [ip, caCertificate]
+          properties:
+            ip: {type: string}
+            caCertificate: {type: string, description: PEM encoded public root CA}
+    VLESSConnection:
       type: object
       nullable: true
       additionalProperties: false
@@ -847,6 +929,11 @@ components:
           properties:
             hysteria2Version: {type: integer, enum: [1], description: Managed Hysteria 2 resource version}
             hysteria2Ready: {type: boolean, description: Local Hysteria 2 readiness when enabled}
+            tcpProtocolVersion: {type: integer, enum: [1]}
+            tcpProtocols:
+              type: array
+              items: {type: string, enum: [vless, anytls]}
+              example: [vless, anytls]
             connectionTransports:
               type: array
               minItems: 1

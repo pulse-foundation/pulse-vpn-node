@@ -16,7 +16,21 @@ import (
 // A node keeps one trust anchor across disable, restore and leaf renewal.
 // Only this anchor and the IP are exposed to clients.
 func NewHysteria2Settings(ip string, now time.Time) (*Hysteria2Settings, error) {
-	if !ValidHysteria2IP(ip) {
+	tls, err := NewIPTLS(ip, now)
+	if err != nil {
+		return nil, err
+	}
+	return &Hysteria2Settings{Enabled: true, IP: tls.IP, CACertificate: tls.CACertificate, CAPrivateKey: tls.CAPrivateKey}, nil
+}
+
+type IPTLS struct {
+	IP            string `json:"ip"`
+	CACertificate string `json:"caCertificate"`
+	CAPrivateKey  string `json:"caPrivateKey"`
+}
+
+func NewIPTLS(ip string, now time.Time) (*IPTLS, error) {
+	if !ValidIP(ip) {
 		return nil, ErrInvalid
 	}
 	ca := &x509.Certificate{
@@ -29,7 +43,7 @@ func NewHysteria2Settings(ip string, now time.Time) (*Hysteria2Settings, error) 
 	if err != nil {
 		return nil, err
 	}
-	return &Hysteria2Settings{Enabled: true, IP: ip, CACertificate: cert, CAPrivateKey: key}, nil
+	return &IPTLS{IP: ip, CACertificate: cert, CAPrivateKey: key}, nil
 }
 
 func issueCertificate(template, parent *x509.Certificate, signer *ecdsa.PrivateKey) (string, string, error) {
@@ -56,9 +70,9 @@ func issueCertificate(template, parent *x509.Certificate, signer *ecdsa.PrivateK
 	return string(pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: cert})), string(pem.EncodeToMemory(&pem.Block{Type: "PRIVATE KEY", Bytes: raw})), nil
 }
 
-func (s Hysteria2Settings) authority() (*x509.Certificate, *ecdsa.PrivateKey, error) {
+func (s IPTLS) authority() (*x509.Certificate, *ecdsa.PrivateKey, error) {
 	pair, err := tls.X509KeyPair([]byte(s.CACertificate), []byte(s.CAPrivateKey))
-	if err != nil || len(pair.Certificate) != 1 || !ValidHysteria2IP(s.IP) {
+	if err != nil || len(pair.Certificate) != 1 || !ValidIP(s.IP) {
 		return nil, nil, ErrInvalid
 	}
 	ca := pair.Leaf
@@ -69,7 +83,12 @@ func (s Hysteria2Settings) authority() (*x509.Certificate, *ecdsa.PrivateKey, er
 	return ca, key, nil
 }
 
-func (s Hysteria2Settings) Validate(now time.Time) error {
+func (s IPTLS) validAuthority() bool {
+	_, _, err := s.authority()
+	return err == nil
+}
+
+func (s IPTLS) Validate(now time.Time) error {
 	ca, _, err := s.authority()
 	if err != nil || now.Before(ca.NotBefore) || !now.Before(ca.NotAfter) {
 		return ErrInvalid
@@ -77,9 +96,8 @@ func (s Hysteria2Settings) Validate(now time.Time) error {
 	return nil
 }
 
-// IssueLeaf returns a single PEM bundle. Hysteria reads both certificate and
-// key from this file, allowing atomic replacement without mixed key pairs.
-func (s Hysteria2Settings) IssueLeaf(now time.Time) ([]byte, time.Time, error) {
+// IssueLeaf returns a PEM leaf, its CA and the leaf private key in that order.
+func (s IPTLS) IssueLeaf(now time.Time) ([]byte, time.Time, error) {
 	ca, key, err := s.authority()
 	if err != nil || now.Before(ca.NotBefore) || !now.Before(ca.NotAfter) {
 		return nil, time.Time{}, ErrInvalid

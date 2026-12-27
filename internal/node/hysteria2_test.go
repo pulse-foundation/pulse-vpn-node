@@ -56,7 +56,7 @@ func (r *hyRuntime) Ready() (int64, string) { return r.revision, "v2.14.1" }
 func (r *hyRuntime) Stop(context.Context)   {}
 
 func TestHysteria2FailureDoesNotReloadVLESS(t *testing.T) {
-	state := UserSnapshot{Revision: 1, Managed: true, Connection: &VLESS{Port: 8443}}
+	state := UserSnapshot{Revision: 1, Managed: true, Connection: &TCP{Port: 8443}}
 	s := &memoryUsers{snapshot: state}
 	v := &managedCore{}
 	hy := &hyRuntime{}
@@ -97,7 +97,7 @@ func (r *changingRuntime) ReservedPorts() []int { return []int{19090} }
 
 func TestNewGenerationRequiresFreshPolicy(t *testing.T) {
 	expiry := time.Now().Add(time.Hour)
-	state := UserSnapshot{Revision: 1, Managed: true, Connection: &VLESS{Port: 8443}, Hysteria2: &Hysteria2Settings{Enabled: true}, Users: []ManagedUser{{Name: "alice", Enabled: true, ExpiresAt: &expiry}}}
+	state := UserSnapshot{Revision: 1, Managed: true, Connection: &TCP{Port: 8443}, Hysteria2: &Hysteria2Settings{Enabled: true}, Users: []ManagedUser{{Name: "alice", Enabled: true, ExpiresAt: &expiry}}}
 	s := &memoryUsers{snapshot: state}
 	live := &changingRuntime{target: &managedCore{}, generation: "one"}
 	hy := &hyRuntime{}
@@ -138,7 +138,7 @@ func TestNewGenerationRequiresFreshPolicy(t *testing.T) {
 func TestExpiryDuringManagedCoreAndDatabaseOutage(t *testing.T) {
 	now := time.Now()
 	deadline := now.Add(time.Hour)
-	state := UserSnapshot{Revision: 1, Managed: true, Connection: &VLESS{Port: 8443}, Users: []ManagedUser{{Name: "alice", Enabled: true, ExpiresAt: &deadline}}}
+	state := UserSnapshot{Revision: 1, Managed: true, Connection: &TCP{Port: 8443}, Users: []ManagedUser{{Name: "alice", Enabled: true, ExpiresAt: &deadline}}}
 	store := &observingUsers{memoryUsers: memoryUsers{snapshot: state}}
 	live := &changingRuntime{target: &managedCore{}, generation: "one"}
 	m := NewManagedUserManager(store, live)

@@ -8,6 +8,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"reflect"
 	"strconv"
 	"time"
 
@@ -15,14 +16,22 @@ import (
 	"github.com/pulse-foundation/pulse-vpn-node/internal/node"
 )
 
-func copyVLESS(v *node.VLESS) *node.VLESS {
+func copyTCP(v *node.TCP) *node.TCP {
 	if v == nil {
 		return nil
 	}
 	copy := *v
 	copy.Users = append([]node.User(nil), v.Users...)
-	copy.Reality.ShortIDs = append([]string(nil), v.Reality.ShortIDs...)
-	copy.Reality.ServerNames = append([]string(nil), v.Reality.ServerNames...)
+	if v.VLESS != nil {
+		settings := *v.VLESS
+		settings.Reality.ShortIDs = append([]string(nil), v.VLESS.Reality.ShortIDs...)
+		settings.Reality.ServerNames = append([]string(nil), v.VLESS.Reality.ServerNames...)
+		copy.VLESS = &settings
+	}
+	if v.AnyTLS != nil {
+		tls := *v.AnyTLS
+		copy.AnyTLS = &tls
+	}
 	return &copy
 }
 
@@ -52,10 +61,10 @@ func (p *Process) operation(ctx context.Context) (context.Context, func(), error
 // the previous artifact could re-enable revoked credentials.
 func (p *Process) ApplyUsers(ctx context.Context, users []node.User) error {
 	p.stateMu.RLock()
-	candidate := copyVLESS(p.startupVLESS)
+	candidate := copyTCP(p.startupTCP)
 	p.stateMu.RUnlock()
 	if candidate == nil {
-		return errors.New("live users require a configured VLESS listener")
+		return errors.New("live users require a configured TCP listener")
 	}
 	candidate.Users = append([]node.User(nil), users...)
 	return p.ApplyState(ctx, candidate)
@@ -70,13 +79,13 @@ func (p *Process) ReservedPorts() []int {
 }
 
 // VerifiedConnection returns only known serving settings after a failed apply.
-func (p *Process) VerifiedConnection() *node.VLESS {
+func (p *Process) VerifiedConnection() *node.TCP {
 	p.stateMu.RLock()
 	defer p.stateMu.RUnlock()
 	if p.uncertain || p.lifetime.Err() != nil {
 		return nil
 	}
-	v := copyVLESS(p.startupVLESS)
+	v := copyTCP(p.startupTCP)
 	if v != nil {
 		v.Users = nil
 	}
@@ -85,37 +94,46 @@ func (p *Process) VerifiedConnection() *node.VLESS {
 
 // ApplyState is the single mutation path for both the listener and all users.
 // Candidate verification uses candidate settings, never the previous listener.
-func (p *Process) ApplyState(ctx context.Context, candidate *node.VLESS) error {
+func (p *Process) ApplyState(ctx context.Context, candidate *node.TCP) error {
 	ctx, release, err := p.operation(ctx)
 	if err != nil {
 		return err
 	}
 	defer release()
-	candidate = copyVLESS(candidate)
+	candidate = copyTCP(candidate)
 	p.stateMu.RLock()
-	previous := copyVLESS(p.startupVLESS)
+	previous := copyTCP(p.startupTCP)
 	p.stateMu.RUnlock()
 	if candidate != nil && candidate.Validate() != nil {
 		return errors.New("invalid live configuration")
 	}
 	if previous != nil && (candidate == nil || previous.Port != candidate.Port || previous.Listen != candidate.Listen) {
-		return errors.New("cannot change the VLESS listen address")
+		return errors.New("cannot change the TCP listen address")
 	}
 	return p.reload(ctx, candidate, previous)
 }
 
-func (p *Process) activationName(candidate, previous *node.VLESS) string {
+func sameListener(a, b *node.TCP) bool {
+	if a == nil || b == nil {
+		return a == b
+	}
+	left, right := *a, *b
+	left.Users, right.Users = nil, nil
+	return reflect.DeepEqual(left, right)
+}
+
+func (p *Process) activationName(candidate, previous *node.TCP) string {
 	if candidate == nil {
 		return ""
 	}
-	if !p.activationUncertain && previous != nil && previous.EffectiveTransport() == candidate.EffectiveTransport() {
+	if !p.activationUncertain && previous != nil && sameListener(previous, candidate) && !p.RenewalDue() {
 		return p.listenerName
 	}
 	p.epoch++
 	return listenerPrefix + strconv.FormatUint(p.epoch, 10)
 }
 
-func (p *Process) reload(ctx context.Context, candidate, previous *node.VLESS) error {
+func (p *Process) reload(ctx context.Context, candidate, previous *node.TCP) error {
 	var before string
 	if candidate != nil {
 		var err error
@@ -138,7 +156,15 @@ func (p *Process) reload(ctx context.Context, candidate, previous *node.VLESS) e
 	}
 	priorEpoch := p.epoch
 	name := p.activationName(candidate, previous)
-	data, err := render(p.controllerAddress, p.controller.secret, candidate, name)
+	leaf := p.leaf
+	if !sameListener(candidate, previous) || p.RenewalDue() {
+		var err error
+		leaf, err = issueLeaf(candidate, time.Now())
+		if err != nil {
+			return err
+		}
+	}
+	data, err := render(p.controllerAddress, p.controller.secret, candidate, name, leaf)
 	if err != nil {
 		return errors.New("invalid live user configuration")
 	}
@@ -177,7 +203,7 @@ func (p *Process) reload(ctx context.Context, candidate, previous *node.VLESS) e
 	if err := p.controller.Apply(ctx, data); err != nil {
 		return err
 	}
-	if _, err := p.readySettings(ctx, candidate); err != nil {
+	if _, err := p.readySettings(ctx, candidate, leaf); err != nil {
 		return errors.New("core reload postconditions failed")
 	}
 	if ctx.Err() != nil || p.lifetime.Err() != nil {
@@ -187,7 +213,8 @@ func (p *Process) reload(ctx context.Context, candidate, previous *node.VLESS) e
 		return errors.New("cannot retain verified core configuration")
 	}
 	p.stateMu.Lock()
-	p.startupVLESS = copyVLESS(candidate)
+	p.startupTCP = copyTCP(candidate)
+	p.leaf = leaf
 	p.listenerName = name
 	p.activationUncertain = false
 	p.uncertain = false
@@ -196,7 +223,7 @@ func (p *Process) reload(ctx context.Context, candidate, previous *node.VLESS) e
 }
 
 func (p *Process) withdrawListener(ctx context.Context, port int) error {
-	idle, err := render(p.controllerAddress, p.controller.secret, nil, "")
+	idle, err := render(p.controllerAddress, p.controller.secret, nil, "", tlsLeaf{})
 	if err != nil {
 		return errors.New("cannot render idle configuration")
 	}
@@ -205,7 +232,7 @@ func (p *Process) withdrawListener(ctx context.Context, port int) error {
 	}
 	inode, err := listener.TCP(ctx, p.cmd.Process.Pid, port)
 	if err != nil || inode != "" {
-		return errors.New("VLESS listener withdrawal unverified")
+		return errors.New("TCP listener withdrawal unverified")
 	}
 	return nil
 }
@@ -218,7 +245,14 @@ func (p *Process) SweepRevoked(ctx context.Context, names []string) (int, error)
 		return 0, err
 	}
 	defer release()
-	return p.controller.sweep(ctx, names, p.retiredThrough)
+	var active map[string]string
+	if p.startupTCP != nil && !p.uncertain {
+		active = map[string]string{}
+		for _, u := range p.startupTCP.Users {
+			active[u.Name] = userID(u)
+		}
+	}
+	return p.controller.sweep(ctx, names, p.retiredThrough, active)
 }
 
 var _ node.UserRuntime = (*Process)(nil)

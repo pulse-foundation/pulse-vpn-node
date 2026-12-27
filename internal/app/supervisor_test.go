@@ -23,7 +23,7 @@ type unstableCore struct {
 	children []*fakeManagedChild
 }
 
-func (c *unstableCore) Start(_ context.Context, v *node.VLESS) (node.Runtime, error) {
+func (c *unstableCore) Start(_ context.Context, v *node.TCP) (node.Runtime, error) {
 	if v != nil {
 		return nil, errors.New("stale activation")
 	}

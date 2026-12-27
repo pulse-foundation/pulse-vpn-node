@@ -150,13 +150,13 @@ func TestPendingResultWriteBlocksNewApplyButContinuesCleanup(t *testing.T) {
 
 type managedCore struct {
 	userCore
-	settings *VLESS
+	settings *TCP
 	states   int
 }
 
 func (c *managedCore) ReservedPorts() []int { return []int{19090} }
 
-func (c *managedCore) ApplyState(_ context.Context, v *VLESS) error {
+func (c *managedCore) ApplyState(_ context.Context, v *TCP) error {
 	c.states++
 	c.settings = v
 	return c.applyErr
@@ -177,7 +177,7 @@ func TestOneWriterPublishesOnlyVerifiedConnectionSnapshot(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	s.snapshot = UserSnapshot{Revision: 2, Managed: true, Connection: settings, Users: []ManagedUser{{Name: "stable", RuntimeName: "credential", UUID: "f47ac10b-58cc-4372-a567-0e02b2c3d479", Enabled: true}}}
+	s.snapshot = UserSnapshot{Revision: 2, Managed: true, Connection: settings.TCP(), Users: []ManagedUser{{Name: "stable", RuntimeName: "credential", UUID: "f47ac10b-58cc-4372-a567-0e02b2c3d479", Enabled: true}}}
 	core.applyErr = errors.New("bind failed")
 	m.step(context.Background())
 	if m.Connection() != nil || m.Status().AppliedRevision != 1 {
@@ -212,12 +212,12 @@ type partialRuntime struct {
 	unverified bool
 }
 
-func (c *partialRuntime) VerifiedConnection() *VLESS {
+func (c *partialRuntime) VerifiedConnection() *TCP {
 	if c.unverified {
 		return nil
 	}
 	raw := *c.settings
-	raw.Transport = ConnectionTransport{}
+	raw.VLESS = &VLESSSettings{Reality: raw.VLESS.Reality, Transport: ConnectionTransport{Type: "raw", Flow: VisionFlow}}
 	return &raw
 }
 
@@ -229,13 +229,13 @@ func TestEmergencyExpiryPublishesVerifiedTransportWithoutAdvancingRevision(t *te
 	x := raw
 	x.Transport = ConnectionTransport{Type: "xhttp", Mode: "auto", Path: "/test/"}
 	store := &managedExpiryStore{}
-	store.snapshot = UserSnapshot{Revision: 1, Managed: true, Connection: &raw, Users: []ManagedUser{{Name: "local", UUID: raw.Users[0].UUID, Enabled: true, ExpiresAt: &deadline}}}
+	store.snapshot = UserSnapshot{Revision: 1, Managed: true, Connection: raw.TCP(), Users: []ManagedUser{{Name: "local", UUID: raw.Users[0].UUID, Enabled: true, ExpiresAt: &deadline}}}
 	core := &partialRuntime{}
 	manager := NewUserManager(store, core)
 	manager.now = func() time.Time { return now }
 	manager.step(ctx)
 	store.snapshot.Revision = 2
-	store.snapshot.Connection = &x
+	store.snapshot.Connection = x.TCP()
 	core.applyErr = errors.New("candidate rejected")
 	manager.step(ctx)
 	view, err := manager.ConnectionView(ctx)
@@ -260,7 +260,7 @@ func TestEmergencyExpiryAtAppliedRevision(t *testing.T) {
 	settings := validVLESS()
 	settings.Transport = ConnectionTransport{Type: "xhttp", Mode: "auto", Path: "/test/"}
 	store := &managedExpiryStore{}
-	store.snapshot = UserSnapshot{Revision: 7, Managed: true, Connection: &settings, Users: []ManagedUser{{Name: "local", UUID: settings.Users[0].UUID, Enabled: true, ExpiresAt: &deadline}}}
+	store.snapshot = UserSnapshot{Revision: 7, Managed: true, Connection: settings.TCP(), Users: []ManagedUser{{Name: "local", UUID: settings.Users[0].UUID, Enabled: true, ExpiresAt: &deadline}}}
 	core := &partialRuntime{unverified: true}
 	manager := NewUserManager(store, core)
 	manager.now = func() time.Time { return now }
@@ -311,11 +311,11 @@ func TestConnectionViewRetriesAcrossVerifiedPublication(t *testing.T) {
 			raw := validVLESS()
 			x := raw
 			x.Transport = ConnectionTransport{Type: "xhttp", Mode: "auto", Path: "/test/"}
-			enabled := &x
+			enabled := x.TCP()
 			store := &delayedSnapshotStore{}
 			core := &partialRuntime{}
 			manager := NewUserManager(store, core)
-			store.snapshot = UserSnapshot{Revision: 1, Managed: true, Connection: &raw}
+			store.snapshot = UserSnapshot{Revision: 1, Managed: true, Connection: raw.TCP()}
 			if tc.recovery {
 				store.snapshot.Connection = enabled
 			}
@@ -342,7 +342,7 @@ func TestConnectionViewRetriesAcrossVerifiedPublication(t *testing.T) {
 				core.applyErr = errors.New("XHTTP ownership lost")
 			}
 			manager.step(ctx)
-			store.snapshot = UserSnapshot{Revision: 3, Managed: true, Connection: &raw}
+			store.snapshot = UserSnapshot{Revision: 3, Managed: true, Connection: raw.TCP()}
 			if tc.cancel {
 				cancel()
 			}
@@ -372,7 +372,7 @@ func TestTransportCleanupRetriesWithoutReapplying(t *testing.T) {
 	settings := validVLESS()
 	settings.Transport = ConnectionTransport{Type: "xhttp", Mode: "auto", Path: "/test/"}
 	store := &managedExpiryStore{}
-	store.snapshot = UserSnapshot{Revision: 2, Managed: true, Connection: &settings}
+	store.snapshot = UserSnapshot{Revision: 2, Managed: true, Connection: settings.TCP()}
 	core := &managedCore{}
 	core.sweepErr = errors.New("sweep limit")
 	manager := NewUserManager(store, core)

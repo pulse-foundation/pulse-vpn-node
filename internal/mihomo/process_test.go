@@ -29,8 +29,8 @@ func TestStartRejectsOccupiedVPNListener(t *testing.T) {
 	defer l.Close()
 	dir := t.TempDir()
 	vpn := &node.VLESS{Listen: "127.0.0.1", Port: l.Addr().(*net.TCPAddr).Port, Users: []node.User{{Name: "local", UUID: "f47ac10b-58cc-4372-a567-0e02b2c3d479"}}, Reality: node.Reality{Destination: "target:8443", PrivateKey: "a2tra2tra2tra2tra2tra2tra2tra2tra2tra2tra2s", ShortIDs: []string{"abcd"}, ServerNames: []string{"target.test"}}}
-	p, err := Start(context.Background(), Options{Binary: "/missing", Directory: dir, ControllerAddress: "127.0.0.1:19090", VLESS: vpn})
-	if p != nil || err == nil || err.Error() != "VLESS listen address is unavailable" {
+	p, err := Start(context.Background(), Options{Binary: "/missing", Directory: dir, ControllerAddress: "127.0.0.1:19090", TCP: vpn.TCP()})
+	if p != nil || err == nil || err.Error() != "TCP listen address is unavailable" {
 		t.Fatalf("unexpected result: %v", err)
 	}
 	entries, _ := os.ReadDir(dir)

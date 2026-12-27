@@ -48,7 +48,7 @@ func TestUpgradeAndRestoreRAW(t *testing.T) {
 				t.Fatal(err)
 			}
 			snapshot, err := s.InitializeManaged(ctx, nil)
-			if err != nil || !reflect.DeepEqual(snapshot.Connection, legacy) || snapshot.Revision != 1 {
+			if err != nil || !reflect.DeepEqual(snapshot.Connection, legacy.TCP()) || snapshot.Revision != 1 {
 				t.Fatal("migration changed existing RAW or idle state")
 			}
 		}
@@ -63,7 +63,7 @@ func TestUpgradeAndRestoreRAW(t *testing.T) {
 			t.Fatal(err)
 		}
 		snapshot, err := target.Snapshot(ctx)
-		if err != nil || !reflect.DeepEqual(snapshot.Connection, legacy) {
+		if err != nil || !reflect.DeepEqual(snapshot.Connection, legacy.TCP()) {
 			t.Fatal("restore changed legacy RAW or idle state")
 		}
 	}
@@ -98,7 +98,9 @@ func TestTransportDurableIntentAndRollback(t *testing.T) {
 	defer restarted.Close()
 	snapshot, err := restarted.InitializeManaged(ctx, nil)
 	want := *before.Connection
-	want.Transport, err = change.Transport.Settings()
+	copySettings := *want.VLESS
+	want.VLESS = &copySettings
+	want.VLESS.Transport, err = change.Transport.Settings()
 	if err != nil || !reflect.DeepEqual(snapshot.Connection, &want) {
 		t.Fatal("changed connection identity or lost queued transport")
 	}
@@ -144,11 +146,11 @@ func TestCreateXHTTPAndRestore(t *testing.T) {
 		t.Fatal(err)
 	}
 	before, err := s.Snapshot(ctx)
-	if err != nil || before.Connection.Transport.Type != "xhttp" {
+	if err != nil || before.Connection.VLESS.Transport.Type != "xhttp" {
 		t.Fatal("created wrong transport")
 	}
 	backup, err := s.ExportBackup(ctx)
-	if err != nil || backup.SchemaVersion != 10 {
+	if err != nil || backup.SchemaVersion != BackupSchemaVersion {
 		t.Fatal("export failed")
 	}
 	var state map[string]json.RawMessage
@@ -209,7 +211,7 @@ func TestSchema8MigrationAndRestore(t *testing.T) {
 			continue
 		}
 		snapshot, err := s.Snapshot(ctx)
-		if err != nil || !reflect.DeepEqual(snapshot.Connection, raw) {
+		if err != nil || !reflect.DeepEqual(snapshot.Connection, raw.TCP()) {
 			t.Fatal("migration lost RAW settings")
 		}
 		backup, err := s.ExportBackup(ctx)
@@ -223,7 +225,7 @@ func TestSchema8MigrationAndRestore(t *testing.T) {
 			t.Fatal(err)
 		}
 		restored, err := target.Snapshot(ctx)
-		if err != nil || !reflect.DeepEqual(restored.Connection, raw) {
+		if err != nil || !reflect.DeepEqual(restored.Connection, raw.TCP()) {
 			t.Fatal("restore lost RAW settings")
 		}
 	}
@@ -253,7 +255,7 @@ func TestXHTTPAndRotationShareRevision(t *testing.T) {
 		t.Fatal("rotation and endpoint change both accepted or failed")
 	}
 	snap, err := s.Snapshot(ctx)
-	if err != nil || snap.Revision != 2 || (snap.Connection.Transport.Type == "xhttp") != (snap.Users[0].UUID == testUUID) {
+	if err != nil || snap.Revision != 2 || (snap.Connection.VLESS.Transport.Type == "xhttp") != (snap.Users[0].UUID == testUUID) {
 		t.Fatal("inconsistent mutation result")
 	}
 }
@@ -300,7 +302,7 @@ func TestConnectionReplayBeforePortReservation(t *testing.T) {
 		t.Fatal("fresh RAW create used reserved controller port")
 	}
 	snapshot, err := restarted.Snapshot(ctx)
-	if err != nil || snapshot.Revision != second.Revision || snapshot.Connection.Transport.Type != "xhttp" {
+	if err != nil || snapshot.Revision != second.Revision || snapshot.Connection.VLESS.Transport.Type != "xhttp" {
 		t.Fatal("replay or rejection changed desired state")
 	}
 
@@ -311,5 +313,5 @@ type portRuntime struct {
 	port int
 }
 
-func (r *portRuntime) ReservedPorts() []int                          { return []int{r.port} }
-func (r *portRuntime) ApplyState(context.Context, *node.VLESS) error { return nil }
+func (r *portRuntime) ReservedPorts() []int                        { return []int{r.port} }
+func (r *portRuntime) ApplyState(context.Context, *node.TCP) error { return nil }

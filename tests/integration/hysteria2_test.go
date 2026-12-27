@@ -54,3 +54,23 @@ func (l *lab) legacyPort(t *testing.T) {
 	l.restart(t)
 	l.managedProbe(t, "probe", false)
 }
+
+func (l *lab) anyTLS(t *testing.T) {
+	l.up(t, "node", "client")
+	identity := l.coreIdentity(t)
+	l.managedProbe(t, "anytls-setup", true)
+	l.compose(t, "up", "-d", "--no-deps", "--no-build", "--pull", "missing", "--wait", "second", "any-first", "any-reenabled", "any-new", "any-other", "any-wrong-ca", "any-wrong-ip", "hy-other", "xhttp-rotated")
+	hy := l.compose(t, "exec", "-T", "node", "pidof", "hysteria")
+	l.managedProbe(t, "anytls-live", false)
+	need(t, l.coreIdentity(t) == identity && l.compose(t, "exec", "-T", "node", "pidof", "hysteria") == hy, "TCP changes restarted a child")
+	l.compose(t, "restart", "any-new", "any-other")
+	l.managedProbe(t, "anytls-persist", false)
+	l.crashMihomo(t)
+	l.waitReplacement(t, identity)
+	need(t, l.compose(t, "exec", "-T", "node", "pidof", "hysteria") == hy, "Mihomo restart affected HY2")
+	l.compose(t, "restart", "any-new", "any-other")
+	l.managedProbe(t, "anytls-persist", false)
+	l.restart(t)
+	l.compose(t, "restart", "any-new", "any-other", "hy-other")
+	l.managedProbe(t, "anytls-persist", false)
+}

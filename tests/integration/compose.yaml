@@ -114,6 +114,24 @@ services:
   xhttp-rotated:
     <<: *client
     command: [-d, /tmp/client, -f, /fixtures/xhttp-rotated.json]
+  any-reenabled:
+    <<: *client
+    command: [-d, /tmp/client, -f, /fixtures/any-reenabled.json]
+  any-first:
+    <<: *client
+    command: [-d, /tmp/client, -f, /fixtures/any-first.json]
+  any-new:
+    <<: *client
+    command: [-d, /tmp/client, -f, /fixtures/any-new.json]
+  any-other:
+    <<: *client
+    command: [-d, /tmp/client, -f, /fixtures/any-other.json]
+  any-wrong-ca:
+    <<: *client
+    command: [-d, /tmp/client, -f, /fixtures/any-wrong-ca.json]
+  any-wrong-ip:
+    <<: *client
+    command: [-d, /tmp/client, -f, /fixtures/any-wrong-ip.json]
   hy-first:
     <<: *client
     command: [-d, /tmp/client, -f, /fixtures/hy-first.json]

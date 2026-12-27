@@ -1,7 +1,7 @@
 # Pulse VPN Node architecture baseline
 
 Status: implemented node baseline. The executable covers the agent/core lifecycle,
-authenticated API, VLESS + REALITY over RAW with Vision or XHTTP, optional Hysteria 2, live users, traffic accounting and buffered telemetry.
+authenticated API, VLESS + REALITY over RAW with Vision or XHTTP or AnyTLS, optional Hysteria 2, live users, traffic accounting and buffered telemetry.
 User requirements take precedence.
 
 The current startup slice reads a bounded, validated JSON file through `internal/config` into the
@@ -19,8 +19,8 @@ See [local setup](local-reality.md) and [live users](live-users.md).
 
 ## Transport evolution
 
-[VLESS transport](connections-and-access.md) describes the single RAW or XHTTP listener and
-its shared REALITY material. Each transport change keeps the port and access policy. Migration 009
+[TCP protocols](connections-and-access.md) describe the single VLESS or AnyTLS listener and
+its retained trust material. Each protocol change keeps the port and access policy. Migration 009
 converts the schema 8 wrapper to explicit RAW after XHTTP withdrawal. Legacy startup files seed RAW.
 
 ## Responsibilities and deployment
@@ -123,7 +123,7 @@ and `checkpoints.go` within these packages. File names do not require matching s
 ### Core adapter boundary
 
 `internal/node/core.go` defines the shared `Core` startup and `Runtime` lifecycle contracts.
-`Core.Start` accepts the node's VLESS settings (nil means idle) and transfers ownership of a runtime
+`Core.Start` accepts the node's active TCP settings (nil means idle) and transfers ownership of a runtime
 to the caller. Errors must be sanitized; unsuccessful startup must clean up partial resources.
 The settings are read-only input, not a mutable configuration shared with a background process.
 
@@ -141,13 +141,13 @@ The existing `PULSE_NODE_MIHOMO_BINARY` setting remains Mihomo-specific.
 
 [Hysteria 2](hysteria2.md) is a managed opt-in UDP endpoint. The app supplies its adapter
 to the same user reconciler. It has a distinct lifecycle and does not change `node.Core.Start`
-or the VLESS transport. The writer attempts both application paths and advances the shared
-revision only after both succeed. A process failure on this optional path leaves VLESS and
+or the TCP protocol. The writer attempts both application paths and advances the shared
+revision only after both succeed. A process failure on this optional path leaves TCP and
 the management API available. The app supervises managed Mihomo independently. A failed
 child withdraws readiness and the verified connection. It is reaped before a replacement
 starts idle with exponential delays capped at 15 seconds. The policy writer takes a fresh
 SQL snapshot for each new generation. The collector fences stale observations and resets
-only the VLESS checkpoints. The API, Hysteria 2 and telemetry remain available. File-only
+only the Mihomo checkpoints. The API, Hysteria 2 and telemetry remain available. File-only
 instances still exit when the core fails.
 
 The optional `node.UserRuntime` contract now provides live user replacement and targeted revoked
@@ -376,7 +376,7 @@ fits the currently accepted approximate accounting and independently pinned core
 boundary unless a demonstrated requirement changes it. PostgreSQL was chosen for local persistence;
 do not silently substitute SQLite or depend on the central Pulse database for each connection.
 
-Supported protocols are VLESS + REALITY over raw TCP or XHTTP, and managed Hysteria 2. Other protocols,
+Supported protocols are VLESS + REALITY over raw TCP or XHTTP, managed AnyTLS, and managed Hysteria 2. Other protocols,
 exact billing, and a custom Mihomo fork are outside the initial scope. This node does not replace
 client applications or generate a second management UI.
 
@@ -438,7 +438,7 @@ external deployment configuration are not part of this database export; the cont
 and validate its deployment/image manifest separately.
 
 Stop the destination and run explicit migrations into an empty database before `restore`. The
-command reads bounded JSON `{snapshot,currentIntent}` on stdin. Restore accepts schemas 9 and 10 and compatible RAW backups from schemas 6–8. Fence the old installation, provision
+command reads bounded JSON `{snapshot,currentIntent}` on stdin. Restore accepts schemas 9 through 11 and compatible RAW backups from schemas 6–8. Fence the old installation, provision
 fresh management credentials, retire old telemetry enrollment and reconcile the authoritative
 controller ledger before exposing a replacement. Node cannot independently authenticate a remote
 controller's administrative history: this privileged transport trusts that input.
@@ -479,7 +479,7 @@ the saved tar/config ID is published without rebuilding. Both native Linux archi
 must pass the complete suite. Publication verifies registry manifest digests against the
 saved config IDs and uploads `pulse-node-release.json` last as the readiness marker.
 Manifest v1 contains `version`, `commit`, `verifiedAt`, `protocolVersion: 1`,
-`schemaVersion: 10`, and `architectures.amd64` / `architectures.arm64`, each with immutable
+`schemaVersion: 11`, and `architectures.amd64` / `architectures.arm64`, each with immutable
 `reference` and config `imageId`. Registry manifest digests and Docker config IDs are
 different identifiers. SQL schema metadata describes compatibility; it does not promise
 an automatic schema upgrade.

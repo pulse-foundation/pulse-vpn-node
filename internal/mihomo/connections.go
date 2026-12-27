@@ -40,11 +40,11 @@ func (conn trackedConnection) internal() bool {
 }
 
 func (c *Controller) SweepRevoked(ctx context.Context, names []string) (int, error) {
-	return c.sweep(ctx, names, 0)
+	return c.sweep(ctx, names, 0, nil)
 }
 
-func (c *Controller) sweep(ctx context.Context, names []string, retiredThrough uint64) (int, error) {
-	if len(names) == 0 && retiredThrough == 0 {
+func (c *Controller) sweep(ctx context.Context, names []string, retiredThrough uint64, active map[string]string) (int, error) {
+	if len(names) == 0 && retiredThrough == 0 && active == nil {
 		return 0, nil
 	}
 	revoked := make(map[string]bool, len(names))
@@ -81,7 +81,10 @@ func (c *Controller) sweep(ctx context.Context, names []string, retiredThrough u
 	}
 	closed := 0
 	for _, conn := range connections {
-		if !revoked[*conn.Metadata.InboundUser] && !retired[conn.ID] {
+		identity := *conn.Metadata.InboundUser
+		base, _, _ := strings.Cut(identity, ".")
+		current := active[base]
+		if !revoked[base] && !retired[conn.ID] && (current == "" || current == identity) {
 			continue
 		}
 		if closed == maxSweepDeletes {

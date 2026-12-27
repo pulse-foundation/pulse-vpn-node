@@ -53,7 +53,7 @@ func runWithHysteria2(ctx context.Context, cfg config.Config, adapter node.Core,
 		managed = supervise(ctx, adapter)
 		core = managed
 	} else {
-		core, err = adapter.Start(ctx, cfg.VLESS)
+		core, err = adapter.Start(ctx, cfg.VLESS.TCP())
 		if err != nil {
 			return err
 		}

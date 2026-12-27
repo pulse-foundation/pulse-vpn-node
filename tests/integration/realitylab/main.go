@@ -38,6 +38,12 @@ func main() {
 		err = probeXHTTP()
 	case "hy-legacy-port":
 		err = hyLegacyPort()
+	case "anytls-setup":
+		err = anyTLSSetup()
+	case "anytls-live":
+		err = anyTLSLive()
+	case "anytls-persist":
+		err = anyTLSPersist()
 	case "hy-setup":
 		err = hySetup()
 	case "hy-mihomo-crash":
@@ -106,7 +112,7 @@ func main() {
 		err = fmt.Errorf("unknown fixture command")
 	}
 	if err != nil {
-		if strings.HasPrefix(os.Args[1], "hy-") || strings.HasPrefix(os.Args[1], "transport-") || strings.HasPrefix(os.Args[1], "backup-") || os.Args[1] == "expiry-live" || os.Args[1] == "expiry-persist" || os.Args[1] == "managed-create-failure" || os.Args[1] == "managed-still-failed" || os.Args[1] == "managed-recovered" || os.Args[1] == "managed-configure" || os.Args[1] == "managed-lifecycle" || os.Args[1] == "managed-persist" || os.Args[1] == "telemetry-live" || os.Args[1] == "telemetry-persist" || os.Args[1] == "users-live" || os.Args[1] == "users-persist" || os.Args[1] == "traffic-live" || os.Args[1] == "traffic-persist" {
+		if strings.HasPrefix(os.Args[1], "anytls-") || strings.HasPrefix(os.Args[1], "hy-") || strings.HasPrefix(os.Args[1], "transport-") || strings.HasPrefix(os.Args[1], "backup-") || os.Args[1] == "expiry-live" || os.Args[1] == "expiry-persist" || os.Args[1] == "managed-create-failure" || os.Args[1] == "managed-still-failed" || os.Args[1] == "managed-recovered" || os.Args[1] == "managed-configure" || os.Args[1] == "managed-lifecycle" || os.Args[1] == "managed-persist" || os.Args[1] == "telemetry-live" || os.Args[1] == "telemetry-persist" || os.Args[1] == "users-live" || os.Args[1] == "users-persist" || os.Args[1] == "traffic-live" || os.Args[1] == "traffic-persist" {
 			fmt.Println("FAIL: " + err.Error())
 		}
 		fmt.Fprintln(os.Stderr, err)

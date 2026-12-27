@@ -7,7 +7,6 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"errors"
-	"slices"
 
 	"github.com/jackc/pgx/v5"
 	"github.com/pulse-foundation/pulse-vpn-node/internal/node"
@@ -46,7 +45,7 @@ func (s *Store) InitializeManaged(ctx context.Context, seed *node.VLESS) (node.U
 		if err != nil {
 			return node.UserSnapshot{}, node.ErrInvalid
 		}
-		if _, err = tx.Exec(ctx, "UPDATE node_user_state SET connection_initialized=true,vless_connection=$1 WHERE singleton", raw); err != nil {
+		if _, err = tx.Exec(ctx, "UPDATE node_user_state SET connection_initialized=true,tcp_connection=$1 WHERE singleton", raw); err != nil {
 			return node.UserSnapshot{}, node.ErrUnavailable
 		}
 	}
@@ -61,45 +60,57 @@ func (s *Store) InitializeManaged(ctx context.Context, seed *node.VLESS) (node.U
 }
 
 func (s *Store) CreateConnection(ctx context.Context, c node.ConnectionChange, validatePort func(int) error) (node.Operation, error) {
-	return s.changeConnection(ctx, c.Key, c.ExpectedRevision, "connection:", c, func(current *node.VLESS) (*node.VLESS, error) {
+	return s.changeConnection(ctx, c.Key, c.ExpectedRevision, "connection:", c, func(_ context.Context, _ pgx.Tx, current *savedConnection) error {
 		if err := validatePort(c.ListenPort); err != nil {
-			return nil, err
+			return err
 		}
-		transport, err := c.Transport.Settings()
-		if err != nil {
-			return nil, err
+		if current.Protocol != "" {
+			settings, err := c.Transport.Settings()
+			if err != nil {
+				return err
+			}
+			if current.Protocol != node.ProtocolVLESS || current.VLESS.Port != c.ListenPort || current.VLESS.Transport != settings {
+				return node.ErrConflict
+			}
 		}
-		if current == nil {
-			return c.NewSettings()
-		}
-		if current.Transport != transport || current.Port != c.ListenPort ||
-			current.Reality.Destination != c.Reality.Destination ||
-			!slices.Equal(current.Reality.ServerNames, c.Reality.ServerNames) {
-			return nil, node.ErrConflict
-		}
-		return current, nil
+		return current.selectVLESS(node.TCPChange{ListenPort: c.ListenPort, Transport: &c.Transport, Reality: &c.Reality})
 	})
 }
 
 func (s *Store) ChangeTransport(ctx context.Context, c node.TransportChange, validatePort func(int) error) (node.Operation, error) {
-	return s.changeConnection(ctx, c.Key, c.ExpectedRevision, "transport:", c, func(current *node.VLESS) (*node.VLESS, error) {
-		transport, err := c.Transport.Settings()
-		if err != nil {
-			return nil, err
+	return s.changeConnection(ctx, c.Key, c.ExpectedRevision, "transport:", c, func(_ context.Context, _ pgx.Tx, current *savedConnection) error {
+		if current.Protocol != node.ProtocolVLESS {
+			return node.ErrConflict
 		}
-		if current == nil {
-			return nil, node.ErrConflict
+		if err := validatePort(current.VLESS.Port); err != nil {
+			return err
 		}
-		if err := validatePort(current.Port); err != nil {
-			return nil, err
-		}
-		next := *current
-		next.Transport = transport
-		return &next, nil
+		return current.selectVLESS(node.TCPChange{Transport: &c.Transport})
 	})
 }
 
-func (s *Store) changeConnection(ctx context.Context, key string, expected int64, kind string, body any, change func(*node.VLESS) (*node.VLESS, error)) (node.Operation, error) {
+func (s *Store) ChangeTCP(ctx context.Context, c node.TCPChange, validatePort func(int) error) (node.Operation, error) {
+	if err := c.Validate(); err != nil {
+		return node.Operation{}, err
+	}
+	return s.changeConnection(ctx, c.Key, c.ExpectedRevision, "tcp:", c, func(ctx context.Context, tx pgx.Tx, current *savedConnection) error {
+		if err := validatePort(c.ListenPort); err != nil {
+			return err
+		}
+		if active := current.active(); active != nil && active.Port != c.ListenPort {
+			return node.ErrConflict
+		}
+		if c.Protocol == node.ProtocolVLESS {
+			return current.selectVLESS(c)
+		}
+		if err := current.selectAnyTLS(c); err != nil {
+			return err
+		}
+		return provisionAnyTLS(ctx, tx, c.Credentials)
+	})
+}
+
+func (s *Store) changeConnection(ctx context.Context, key string, expected int64, kind string, body any, change func(context.Context, pgx.Tx, *savedConnection) error) (node.Operation, error) {
 	if !keyPattern.MatchString(key) || expected < 1 {
 		return node.Operation{}, node.ErrInvalid
 	}
@@ -111,22 +122,25 @@ func (s *Store) changeConnection(ctx context.Context, key string, expected int64
 	return s.change(ctx, key, expected, hash, func(ctx context.Context, tx pgx.Tx, revision int64) error {
 		var settings []byte
 		var managed bool
-		if err = tx.QueryRow(ctx, "SELECT connection_initialized,vless_connection FROM node_user_state WHERE singleton").Scan(&managed, &settings); err != nil || !managed {
+		if err = tx.QueryRow(ctx, "SELECT connection_initialized,tcp_connection FROM node_user_state WHERE singleton").Scan(&managed, &settings); err != nil || !managed {
 			return node.ErrUnavailable
 		}
 		current, err := decodeConnection(settings)
 		if err != nil {
 			return err
 		}
-		v, err := change(current)
+		err = change(ctx, tx, &current)
 		if err != nil {
 			return err
 		}
-		settings, err = encodeConnection(v)
+		if current.validate() != nil {
+			return node.ErrInvalid
+		}
+		settings, err = json.Marshal(current)
 		if err != nil {
 			return node.ErrUnavailable
 		}
-		if _, err = tx.Exec(ctx, "UPDATE node_user_state SET revision=$1,vless_connection=$2 WHERE singleton", revision, settings); err != nil {
+		if _, err = tx.Exec(ctx, "UPDATE node_user_state SET revision=$1,tcp_connection=$2 WHERE singleton", revision, settings); err != nil {
 			return node.ErrUnavailable
 		}
 		return nil
@@ -134,16 +148,16 @@ func (s *Store) changeConnection(ctx context.Context, key string, expected int64
 }
 
 func changeUser(ctx context.Context, tx pgx.Tx, c node.UserChange, revision int64) error {
-	var identity, currentHash string
+	var identity, currentHash, currentPassword string
 	var deleted bool
-	err := tx.QueryRow(ctx, "SELECT uuid::text,deleted,COALESCE(hysteria2_password_hash,'') FROM node_users WHERE name=$1", c.Name).Scan(&identity, &deleted, &currentHash)
+	err := tx.QueryRow(ctx, "SELECT uuid::text,deleted,COALESCE(hysteria2_password_hash,''),COALESCE(anytls_password,'') FROM node_users WHERE name=$1", c.Name).Scan(&identity, &deleted, &currentHash, &currentPassword)
 	exists := err == nil
 	if err != nil && !errors.Is(err, pgx.ErrNoRows) {
 		return node.ErrUnavailable
 	}
 	var hash string
 	if c.Hysteria2Password != "" {
-		hash, err = node.Hysteria2Hash(c.Hysteria2Password)
+		hash, err = node.PasswordHash(c.Hysteria2Password)
 		if err != nil {
 			return err
 		}
@@ -153,7 +167,7 @@ func changeUser(ctx context.Context, tx pgx.Tx, c node.UserChange, revision int6
 		if !exists {
 			return node.ErrNotFound
 		}
-		if _, err = tx.Exec(ctx, "UPDATE node_users SET enabled=false,deleted=true WHERE name=$1", c.Name); err != nil {
+		if _, err = tx.Exec(ctx, "UPDATE node_users SET enabled=false,deleted=true,anytls_password=NULL WHERE name=$1", c.Name); err != nil {
 			return sanitized(err)
 		}
 		_, err = tx.Exec(ctx, "UPDATE node_user_credentials SET revoked=true WHERE user_name=$1", c.Name)
@@ -164,29 +178,38 @@ func changeUser(ctx context.Context, tx pgx.Tx, c node.UserChange, revision int6
 		}
 		// A durable retry with the same UUID preserves identity and its generation.
 		if identity == c.UUID {
-			if hash != currentHash {
+			if hash != currentHash || c.AnyTLSPassword != currentPassword {
 				return node.ErrConflict
 			}
 			return nil
 		}
 	default:
 		if exists && !deleted {
-			if c.UUID != "" || hash != "" && currentHash != "" && hash != currentHash {
+			if c.UUID != "" || c.AnyTLSPassword != "" || hash != "" && currentHash != "" && hash != currentHash {
 				return node.ErrConflict
 			}
-			_, err = tx.Exec(ctx, "UPDATE node_users SET enabled=$2,hysteria2_password_hash=COALESCE(hysteria2_password_hash,NULLIF($3,'')) WHERE name=$1", c.Name, c.Enabled, hash)
+			_, err = tx.Exec(ctx, "UPDATE node_users SET activation_revision=CASE WHEN NOT enabled AND $2 THEN $4 ELSE activation_revision END,enabled=$2,hysteria2_password_hash=COALESCE(hysteria2_password_hash,NULLIF($3,'')) WHERE name=$1", c.Name, c.Enabled, hash, revision)
 			return sanitized(err)
 		}
 		if c.UUID == "" {
 			return node.ErrInvalid
 		}
 	}
-	var enabled bool
-	if err = tx.QueryRow(ctx, "SELECT COALESCE((hysteria2->>'enabled')::boolean,false) FROM node_user_state WHERE singleton").Scan(&enabled); err != nil {
+	var enabled, anytls bool
+	if err = tx.QueryRow(ctx, "SELECT COALESCE((hysteria2->>'enabled')::boolean,false),COALESCE(tcp_connection->>'protocol'='anytls',false) FROM node_user_state WHERE singleton").Scan(&enabled, &anytls); err != nil {
 		return node.ErrUnavailable
 	}
-	if enabled && hash == "" {
+	if enabled && hash == "" || anytls && c.AnyTLSPassword == "" {
 		return node.ErrInvalid
+	}
+	if c.AnyTLSPassword != "" && currentHash != "" {
+		digest, err := node.PasswordHash(c.AnyTLSPassword)
+		if err != nil {
+			return err
+		}
+		if digest == currentHash {
+			return node.ErrConflict
+		}
 	}
 	if hash != "" && hash == currentHash {
 		return node.ErrConflict
@@ -239,5 +262,8 @@ func changeUser(ctx context.Context, tx pgx.Tx, c node.UserChange, revision int6
 		return sanitized(err)
 	}
 	_, err = tx.Exec(ctx, "INSERT INTO node_user_credentials(uuid,user_name,runtime_name) VALUES($1,$2,$3)", c.UUID, c.Name, runtimeName)
-	return sanitized(err)
+	if err != nil {
+		return sanitized(err)
+	}
+	return setAnyTLS(ctx, tx, c.Name, c.UUID, c.AnyTLSPassword)
 }

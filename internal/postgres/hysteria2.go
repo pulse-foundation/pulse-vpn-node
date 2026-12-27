@@ -23,7 +23,7 @@ func decodeHysteria2(raw []byte) (*node.Hysteria2Settings, error) {
 
 func (s *Store) ChangeHysteria2(ctx context.Context, c node.Hysteria2Change) (node.Operation, error) {
 	if !keyPattern.MatchString(c.Key) || c.ExpectedRevision < 1 || len(c.Credentials) > maxUsers ||
-		c.Enabled && !node.ValidHysteria2IP(c.IP) || !c.Enabled && (c.IP != "" || c.Credentials != nil) {
+		c.Enabled && !node.ValidIP(c.IP) || !c.Enabled && (c.IP != "" || c.Credentials != nil) {
 		return node.Operation{}, node.ErrInvalid
 	}
 	raw, err := json.Marshal(c)
@@ -34,7 +34,7 @@ func (s *Store) ChangeHysteria2(ctx context.Context, c node.Hysteria2Change) (no
 	return s.change(ctx, c.Key, c.ExpectedRevision, hash, func(ctx context.Context, tx pgx.Tx, revision int64) error {
 		var hasConnection bool
 		var raw []byte
-		if err := tx.QueryRow(ctx, "SELECT connection_initialized AND vless_connection IS NOT NULL,hysteria2 FROM node_user_state WHERE singleton").Scan(&hasConnection, &raw); err != nil {
+		if err := tx.QueryRow(ctx, "SELECT connection_initialized AND tcp_connection IS NOT NULL,hysteria2 FROM node_user_state WHERE singleton").Scan(&hasConnection, &raw); err != nil {
 			return node.ErrUnavailable
 		}
 		if !hasConnection {
@@ -47,6 +47,9 @@ func (s *Store) ChangeHysteria2(ctx context.Context, c node.Hysteria2Change) (no
 		if c.Enabled {
 			if err := provisionHysteria2(ctx, tx, c.Credentials); err != nil {
 				return err
+			}
+			if settings != nil && settings.Enabled && settings.IP != c.IP {
+				return node.ErrConflict
 			}
 			if settings == nil {
 				settings, err = node.NewHysteria2Settings(c.IP, time.Now())
@@ -75,7 +78,7 @@ func provisionHysteria2(ctx context.Context, tx pgx.Tx, credentials []node.Hyste
 	names, uuids, hashes := []string{}, []string{}, []string{}
 	seen := map[string]bool{}
 	for _, c := range credentials {
-		hash, err := node.Hysteria2Hash(c.Password)
+		hash, err := node.PasswordHash(c.Password)
 		if err != nil || !namePattern.MatchString(c.Name) || !validUUID(c.UUID) || seen[c.Name] {
 			return node.ErrInvalid
 		}
@@ -120,7 +123,7 @@ func (s *Store) Hysteria2User(ctx context.Context, hash string) (node.ManagedUse
 }
 
 func restoreHysteria2(version int, raw json.RawMessage, intent *RecoveryIntent) ([]byte, error) {
-	if version < 10 && len(raw) > 0 && string(raw) != "null" || version == 10 && len(raw) == 0 {
+	if version < 10 && len(raw) > 0 && string(raw) != "null" || version >= 10 && len(raw) == 0 {
 		return nil, node.ErrInvalid
 	}
 	settings, err := decodeHysteria2(raw)

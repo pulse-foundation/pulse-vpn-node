@@ -21,6 +21,8 @@ type UserRuntime interface {
 }
 
 type ManagedUser struct {
+	AnyTLSPassword                string     `json:"-"`
+	Activation                    int64      `json:"-"`
 	Hysteria2PasswordHash         string     `json:"-"`
 	ReleasedRecoveryHoldID        string     `json:"releasedRecoveryHoldId,omitempty"`
 	RecoveryReleasePolicyRevision int64      `json:"recoveryReleasePolicyRevision,omitempty"`
@@ -48,7 +50,7 @@ type UserSnapshot struct {
 	Recovery     *RecoveryStatus
 	Revision     int64
 	Users        []ManagedUser
-	Connection   *VLESS
+	Connection   *TCP
 	Managed      bool
 	RevokedNames []string
 }
@@ -61,7 +63,12 @@ func (s UserSnapshot) Active() []User {
 			if name == "" {
 				name = u.Name
 			}
-			users = append(users, User{Name: name, UUID: u.UUID})
+			user := User{Name: name, UUID: u.UUID, Activation: u.Activation}
+			if s.Connection != nil && s.Connection.AnyTLS != nil {
+				user.UUID = ""
+				user.AnyTLSPassword = u.AnyTLSPassword
+			}
+			users = append(users, user)
 		}
 	}
 	return users
@@ -84,6 +91,7 @@ func (s UserSnapshot) Revoked() []string {
 // explicit rotation, omitted for enable/disable and deletion. Retired UUIDs are
 // never reused; rotation preserves enabled state and accounting.
 type UserChange struct {
+	AnyTLSPassword    string
 	Hysteria2Password string
 	AccessPolicy      *AccessPolicyChange
 	Kind              string // empty/update, delete, or rotate
@@ -132,5 +140,5 @@ type ManagedRuntime interface {
 	// ReservedPorts identifies runtime-owned TCP ports that a listener must not use.
 	// This admission check is independent of whether a VPN listener is already active.
 	ReservedPorts() []int
-	ApplyState(context.Context, *VLESS) error
+	ApplyState(context.Context, *TCP) error
 }

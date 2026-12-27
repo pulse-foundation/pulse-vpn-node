@@ -106,30 +106,41 @@ func (p *Process) ApplyState(ctx context.Context, candidate *node.VLESS) error {
 	if candidate != nil && candidate.Validate() != nil {
 		return errors.New("invalid live configuration")
 	}
-	err = p.reload(ctx, candidate, previous, uncertain)
+	owned, err := p.listenerOwnership(ctx, previous, uncertain)
+	if err != nil {
+		return err
+	}
+	err = p.reload(ctx, candidate, previous, owned)
 	if err == nil || candidate == nil || candidate.XHTTP == nil {
 		return err
 	}
-	// A failed topology change must never restore obsolete credentials. If the
-	// previous endpoint set was idle, recover RAW with the current access policy.
+	// A failed topology change must never restore obsolete credentials.
 	p.stateMu.RLock()
 	uncertain = p.uncertain
 	p.stateMu.RUnlock()
 	if !uncertain && previous != nil && slices.Equal(previous.Users, candidate.Users) && candidate.XHTTP.Enabled {
 		return err
 	}
+	owned, recoveryErr := p.listenerOwnership(ctx, previous, uncertain)
+	if recoveryErr != nil {
+		return errors.New("core reload and recovery failed")
+	}
 	fallback := copyVLESS(previous)
 	if fallback == nil {
 		fallback = copyVLESS(candidate)
 		fallback.XHTTP = nil
 	}
-	if fallback.XHTTP == nil || !candidate.XHTTP.Enabled {
+	// A previously working XHTTP socket can be lost during a user reload.
+	// Keep its disabled descriptor so pooled parents are denied and swept.
+	lostXHTTP := uncertain && fallback.XHTTP != nil && fallback.XHTTP.Enabled &&
+		owned[fallback.Port] && !owned[fallback.XHTTP.ListenPort]
+	if fallback.XHTTP == nil || !candidate.XHTTP.Enabled || lostXHTTP {
 		disabled := *candidate.XHTTP
 		disabled.Enabled = false
 		fallback.XHTTP = &disabled
 	}
 	fallback.Users = candidate.Users
-	if p.reload(ctx, fallback, previous, uncertain) != nil {
+	if p.reload(ctx, fallback, previous, owned) != nil {
 		return errors.New("core reload and recovery failed")
 	}
 	return err
@@ -146,18 +157,20 @@ func (p *Process) activationName(candidate, previous *node.VLESS) string {
 	return xhttpPrefix + strconv.FormatUint(p.xhttpEpoch, 10)
 }
 
-func (p *Process) reload(ctx context.Context, candidate, previous *node.VLESS, uncertain bool) error {
+// After an ambiguous reload only the child's current sockets can establish
+// ownership. Use that same observation for recovery selection and preflight.
+func (p *Process) listenerOwnership(ctx context.Context, previous *node.VLESS, uncertain bool) (map[int]bool, error) {
+	if uncertain {
+		return ownedListeners(ctx, p.cmd.Process.Pid)
+	}
 	owned := map[int]bool{}
 	for _, l := range activeListeners(previous) {
 		owned[l.Port] = true
 	}
-	if uncertain {
-		var err error
-		owned, err = ownedListeners(ctx, p.cmd.Process.Pid)
-		if err != nil {
-			return err
-		}
-	}
+	return owned, nil
+}
+
+func (p *Process) reload(ctx context.Context, candidate, previous *node.VLESS, owned map[int]bool) error {
 	if err := preflight(candidate, p.ReservedPorts()[0], owned); err != nil {
 		return err
 	}

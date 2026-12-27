@@ -70,8 +70,8 @@ paths:
           description: Invalid connection settings; no internal validation details returned
     put:
       operationId: createConnection
-      summary: Create the singleton raw VLESS connection on an idle managed node
-      description: Shares the users revision and serialized writer. Generates REALITY material once. Only an exact idempotent retry may repeat creation. Use the endpoints resource for XHTTP.
+      summary: Create or reassert the singleton RAW VLESS connection
+      description: Shares the users revision and serialized writer. Generates REALITY material once. An exact retry returns the original operation. With a fresh key and the current revision, identical RAW settings queue a new operation only if XHTTP has never been configured.
       parameters:
         - $ref: '#/components/parameters/IdempotencyKey'
       requestBody:
@@ -122,7 +122,7 @@ paths:
         '401':
           description: Missing or invalid bearer token
         '409':
-          description: Stale revision, existing connection, or changed idempotent request
+          description: Stale revision, different RAW settings, configured XHTTP, or changed idempotent request
         '503':
           description: Managed connection state unavailable
   /api/v1/connection/endpoints:
@@ -143,7 +143,7 @@ paths:
                   revision: {type: integer, format: int64, minimum: 1}
                   appliedRevision: {type: integer, format: int64, minimum: 0}
                   verifiedEndpoints:
-                    description: Last locally verified set during pending or failed application. Only enabled entries are active.
+                    description: Last locally verified set when revisions or endpoint sets differ. Only enabled entries are active. An empty array means no listener is verified.
                     type: array
                     maxItems: 2
                     items: {$ref: '#/components/schemas/Endpoint'}

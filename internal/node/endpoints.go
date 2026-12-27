@@ -2,6 +2,7 @@ package node
 
 import (
 	"context"
+	"reflect"
 	"regexp"
 	"slices"
 	"strings"
@@ -112,24 +113,45 @@ func (m *UserManager) Endpoints(ctx context.Context) (EndpointsView, error) {
 	if !m.Managed() {
 		return EndpointsView{}, ErrUnavailable
 	}
-	m.mu.RLock()
-	applied := m.status.AppliedRevision
-	verified := m.verified
-	m.mu.RUnlock()
-	snapshot, err := m.store.Snapshot(ctx)
-	if err != nil {
-		return EndpointsView{}, err
+	// The writer can publish a recovery topology without advancing the applied
+	// revision. Require one local publication to span the SQL snapshot.
+	for ctx.Err() == nil {
+		m.mu.RLock()
+		version := m.verifiedVersion
+		m.mu.RUnlock()
+
+		snapshot, err := m.store.Snapshot(ctx)
+		if cancelled := ctx.Err(); cancelled != nil {
+			return EndpointsView{}, cancelled
+		}
+		if err != nil {
+			return EndpointsView{}, err
+		}
+		m.mu.RLock()
+		stable := version == m.verifiedVersion
+		applied, verified := m.status.AppliedRevision, m.verified
+		m.mu.RUnlock()
+		if stable {
+			return describeEndpointsView(snapshot, applied, verified)
+		}
 	}
+	return EndpointsView{}, ctx.Err()
+}
+
+func describeEndpointsView(snapshot UserSnapshot, applied int64, verified *VLESS) (EndpointsView, error) {
+	var err error
 	view := EndpointsView{SchemaVersion: EndpointsVersion, Revision: snapshot.Revision, AppliedRevision: applied}
 	view.Endpoints, err = describeEndpoints(snapshot.Connection)
 	if err != nil {
 		return EndpointsView{}, err
 	}
-	if applied != snapshot.Revision {
-		current, err := describeEndpoints(verified)
-		if err != nil {
-			return EndpointsView{}, err
-		}
+	// Emergency expiry can change local service at the same revision. Compare
+	// public descriptors so credentials and pointer identity do not affect GET.
+	current, err := describeEndpoints(verified)
+	if err != nil {
+		return EndpointsView{}, err
+	}
+	if applied != snapshot.Revision || !reflect.DeepEqual(view.Endpoints, current) {
 		view.VerifiedEndpoints = &current
 	}
 	return view, nil
@@ -162,10 +184,5 @@ func (m *UserManager) ChangeXHTTP(ctx context.Context, c XHTTPChange) (Operation
 	if !ok {
 		return Operation{}, ErrUnavailable
 	}
-	if c.Enabled {
-		if err := m.validatePort(c.ListenPort); err != nil {
-			return Operation{}, err
-		}
-	}
-	return store.ChangeXHTTP(ctx, c)
+	return store.ChangeXHTTP(ctx, c, m.validatePort)
 }

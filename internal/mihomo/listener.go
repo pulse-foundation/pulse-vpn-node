@@ -64,15 +64,24 @@ func ownedListeners(ctx context.Context, pid int) (map[int]bool, error) {
 	sockets := make(map[string]bool)
 	for _, entry := range entries {
 		link, err := os.Readlink(filepath.Join(root, "fd", entry.Name()))
-		if err == nil && strings.HasPrefix(link, "socket:[") && strings.HasSuffix(link, "]") {
+		if errors.Is(err, os.ErrNotExist) {
+			continue // A descriptor may disappear during inspection.
+		}
+		if err != nil {
+			return nil, errors.New("cannot inspect core descriptors")
+		}
+		if strings.HasPrefix(link, "socket:[") && strings.HasSuffix(link, "]") {
 			sockets[strings.TrimSuffix(strings.TrimPrefix(link, "socket:["), "]")] = true
 		}
 	}
 	ports := map[int]bool{}
 	for _, family := range []string{"tcp", "tcp6"} {
 		f, err := os.Open(filepath.Join(root, "net", family))
+		if family == "tcp6" && errors.Is(err, os.ErrNotExist) {
+			continue // IPv6 may be disabled.
+		}
 		if err != nil {
-			continue // IPv6 may be disabled; absence never counts as ownership.
+			return nil, errors.New("cannot inspect core listeners")
 		}
 		scanner := bufio.NewScanner(f)
 

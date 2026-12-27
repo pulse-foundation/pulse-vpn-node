@@ -58,7 +58,7 @@ func (r Reality) publicKey() (string, error) {
 	return base64.RawURLEncoding.EncodeToString(key.PublicKey().Bytes()), nil
 }
 
-// ConnectionChange initializes RAW on an idle node.
+// ConnectionChange initializes RAW or reasserts identical RAW-only settings.
 type ConnectionChange struct {
 	Key              string `json:"-"`
 	ExpectedRevision int64  `json:"expectedRevision"`

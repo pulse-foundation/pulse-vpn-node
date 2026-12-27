@@ -111,8 +111,10 @@ type UserStore interface {
 type ManagedStore interface {
 	UserStore
 	InitializeManaged(context.Context, *VLESS) (UserSnapshot, error)
-	CreateConnection(context.Context, ConnectionChange) (Operation, error)
-	ChangeXHTTP(context.Context, XHTTPChange) (Operation, error)
+	// Check ports only for new mutations, after resolving idempotency. The
+	// callback reads immutable runtime settings and must not perform I/O.
+	CreateConnection(context.Context, ConnectionChange, func(int) error) (Operation, error)
+	ChangeXHTTP(context.Context, XHTTPChange, func(int) error) (Operation, error)
 }
 type ManagedRuntime interface {
 	// ReservedPorts identifies runtime-owned TCP ports that a listener must not use.

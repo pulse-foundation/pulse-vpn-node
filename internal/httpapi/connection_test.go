@@ -105,7 +105,10 @@ type managedAPIStore struct{ apiUsers }
 func (s *managedAPIStore) InitializeManaged(ctx context.Context, _ *node.VLESS) (node.UserSnapshot, error) {
 	return s.Snapshot(ctx)
 }
-func (s *managedAPIStore) CreateConnection(_ context.Context, c node.ConnectionChange) (node.Operation, error) {
+func (s *managedAPIStore) CreateConnection(_ context.Context, c node.ConnectionChange, validatePort func(int) error) (node.Operation, error) {
+	if err := validatePort(c.ListenPort); err != nil {
+		return node.Operation{}, err
+	}
 	if _, err := c.NewSettings(); err != nil {
 		return node.Operation{}, err
 	}
@@ -174,11 +177,16 @@ type endpointStore struct {
 
 func (s *endpointStore) Snapshot(context.Context) (node.UserSnapshot, error) { return s.snapshot, nil }
 
-func (s *managedAPIStore) ChangeXHTTP(context.Context, node.XHTTPChange) (node.Operation, error) {
+func (s *managedAPIStore) ChangeXHTTP(context.Context, node.XHTTPChange, func(int) error) (node.Operation, error) {
 	return node.Operation{}, node.ErrConflict
 }
 
-func (s *endpointStore) ChangeXHTTP(_ context.Context, c node.XHTTPChange) (node.Operation, error) {
+func (s *endpointStore) ChangeXHTTP(_ context.Context, c node.XHTTPChange, validatePort func(int) error) (node.Operation, error) {
+	if c.Enabled {
+		if err := validatePort(c.ListenPort); err != nil {
+			return node.Operation{}, err
+		}
+	}
 	if _, err := c.Settings(s.snapshot.Connection); err != nil {
 		return node.Operation{}, err
 	}

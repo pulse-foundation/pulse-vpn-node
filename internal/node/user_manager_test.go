@@ -200,16 +200,22 @@ type managedExpiryStore struct{ memoryUsers }
 func (s *managedExpiryStore) InitializeManaged(ctx context.Context, _ *VLESS) (UserSnapshot, error) {
 	return s.Snapshot(ctx)
 }
-func (*managedExpiryStore) CreateConnection(context.Context, ConnectionChange) (Operation, error) {
+func (*managedExpiryStore) CreateConnection(context.Context, ConnectionChange, func(int) error) (Operation, error) {
 	return Operation{}, ErrUnavailable
 }
-func (*managedExpiryStore) ChangeXHTTP(context.Context, XHTTPChange) (Operation, error) {
+func (*managedExpiryStore) ChangeXHTTP(context.Context, XHTTPChange, func(int) error) (Operation, error) {
 	return Operation{}, ErrUnavailable
 }
 
-type partialRuntime struct{ managedCore }
+type partialRuntime struct {
+	managedCore
+	unverified bool
+}
 
 func (c *partialRuntime) VerifiedConnection() *VLESS {
+	if c.unverified {
+		return nil
+	}
 	raw := *c.settings
 	raw.XHTTP = nil
 	return &raw
@@ -253,5 +259,156 @@ func TestEmergencyExpiryPublishesRecoveredEndpointsWithoutAdvancingRevision(t *t
 	}
 	if view.AppliedRevision != 1 || len(store.recorded) != 1 || store.recorded[0] != 1 {
 		t.Fatal("emergency application acknowledged a pending revision")
+	}
+}
+
+func TestEmergencyExpiryAtAppliedRevision(t *testing.T) {
+	for _, tc := range []struct {
+		name       string
+		unverified bool
+		want       int
+	}{
+		{name: "RAW recovered", want: 1},
+		{name: "recovery failed", unverified: true, want: 0},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			ctx := t.Context()
+			now := time.Now().UTC()
+			deadline := now.Add(time.Hour)
+			raw := validVLESS()
+			change := XHTTPChange{Enabled: true, ListenPort: 8444, Transport: XHTTPTransport{Type: XHTTPID, Mode: "auto", Path: "/test/"}}
+			settings, err := change.Settings(&raw)
+			if err != nil {
+				t.Fatal(err)
+			}
+			store := &managedExpiryStore{}
+			store.snapshot = UserSnapshot{Revision: 7, Managed: true, Connection: settings, Users: []ManagedUser{{Name: "local", UUID: raw.Users[0].UUID, Enabled: true, ExpiresAt: &deadline}}}
+			core := &partialRuntime{unverified: tc.unverified}
+			manager := NewUserManager(store, core)
+			manager.now = func() time.Time { return now }
+			manager.step(ctx)
+			// A new SQL read returns distinct settings with the same public topology.
+			copy := *settings
+			copy.Users = nil
+			store.snapshot.Connection = &copy
+			if view, err := manager.Endpoints(ctx); err != nil || view.VerifiedEndpoints != nil || view.AppliedRevision != 7 {
+				t.Fatal("matching topology should omit verifiedEndpoints")
+			}
+			store.readErr = ErrUnavailable
+			core.applyErr = errors.New("XHTTP ownership lost")
+			manager.now = func() time.Time { return deadline }
+			manager.step(ctx)
+			store.readErr = nil
+			view, err := manager.Endpoints(ctx)
+			if err != nil || view.Revision != 7 || view.AppliedRevision != 7 || len(view.Endpoints) != 2 || !view.Endpoints[1].Enabled {
+				t.Fatal("emergency application changed desired topology or revision")
+			}
+			if len(core.settings.Users) != 0 || view.VerifiedEndpoints == nil || *view.VerifiedEndpoints == nil || len(*view.VerifiedEndpoints) != tc.want {
+				t.Fatal("missing verified topology after emergency application")
+			}
+			if tc.want == 1 && (*view.VerifiedEndpoints)[0].ID != RawID {
+				t.Fatal("expected verified RAW only")
+			}
+		})
+	}
+}
+
+type delayedSnapshotStore struct {
+	managedExpiryStore
+	entered chan struct{}
+	resume  chan struct{}
+}
+
+func (s *delayedSnapshotStore) Snapshot(ctx context.Context) (UserSnapshot, error) {
+	if s.entered != nil {
+		entered := s.entered
+		s.entered = nil
+		close(entered)
+		select {
+		case <-ctx.Done():
+			return UserSnapshot{}, ctx.Err()
+		case <-s.resume:
+		}
+	}
+	return s.managedExpiryStore.Snapshot(ctx)
+}
+
+func TestEndpointsRetriesAcrossVerifiedPublication(t *testing.T) {
+	for _, tc := range []struct {
+		name             string
+		recovery, cancel bool
+	}{
+		{name: "applied"},
+		{name: "recovery", recovery: true},
+		{name: "cancelled", cancel: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			ctx, cancel := context.WithTimeout(t.Context(), 3*time.Second)
+			defer cancel()
+			raw := validVLESS()
+			change := XHTTPChange{Enabled: true, ListenPort: 8444, Transport: XHTTPTransport{Type: XHTTPID, Mode: "auto", Path: "/test/"}}
+			enabled, err := change.Settings(&raw)
+			if err != nil {
+				t.Fatal(err)
+			}
+			store := &delayedSnapshotStore{}
+			core := &partialRuntime{}
+			manager := NewUserManager(store, core)
+			store.snapshot = UserSnapshot{Revision: 1, Managed: true, Connection: &raw}
+			if tc.recovery {
+				store.snapshot.Connection = enabled
+			}
+			manager.step(ctx)
+
+			entered := make(chan struct{})
+			store.entered, store.resume = entered, make(chan struct{})
+			type result struct {
+				view EndpointsView
+				err  error
+			}
+			results := make(chan result, 1)
+			go func() {
+				view, err := manager.Endpoints(ctx)
+				results <- result{view, err}
+			}()
+			select {
+			case <-entered:
+			case <-ctx.Done():
+				t.Fatal("snapshot did not start")
+			}
+			store.snapshot = UserSnapshot{Revision: 2, Managed: true, Connection: enabled}
+			if tc.recovery {
+				core.applyErr = errors.New("XHTTP ownership lost")
+			}
+			manager.step(ctx)
+			change.Enabled = false
+			disabled, err := change.Settings(enabled)
+			if err != nil {
+				t.Fatal(err)
+			}
+			store.snapshot = UserSnapshot{Revision: 3, Managed: true, Connection: disabled}
+			if tc.cancel {
+				cancel()
+			}
+			close(store.resume)
+			got := <-results
+			if tc.cancel {
+				if !errors.Is(got.err, context.Canceled) {
+					t.Fatal("cancelled read returned a view")
+				}
+				return
+			}
+			if got.err != nil || got.view.Revision != 3 || got.view.VerifiedEndpoints == nil || got.view.Endpoints[1].Enabled {
+				t.Fatal("missing desired withdrawal or verified topology")
+			}
+			verified := *got.view.VerifiedEndpoints
+			if tc.recovery {
+				if got.view.AppliedRevision != 1 || len(verified) != 1 || verified[0].ID != RawID {
+					t.Fatal("stale verified endpoints after recovery")
+				}
+			} else if got.view.AppliedRevision != 2 || len(verified) != 2 || !verified[1].Enabled {
+				t.Fatal("mixed SQL and local revisions")
+			}
+		})
 	}
 }

@@ -30,6 +30,7 @@ type UserManager struct {
 	status             UserRuntimeStatus
 	applied            UserSnapshot // writer-owned; never exposed to HTTP callers
 	cleanup            UserSnapshot // latest attempted intent, including an uncertain reload
+	verifiedVersion    uint64       // incremented on every local topology publication under mu
 	verified           *VLESS       // immutable verified topology, protected by mu
 	recorded           bool
 	now                func() time.Time
@@ -53,10 +54,7 @@ func (m *UserManager) CreateConnection(ctx context.Context, c ConnectionChange) 
 	if !ok {
 		return Operation{}, ErrUnavailable
 	}
-	if err := m.validatePort(c.ListenPort); err != nil {
-		return Operation{}, err
-	}
-	return store.CreateConnection(ctx, c)
+	return store.CreateConnection(ctx, c, m.validatePort)
 }
 func (m *UserManager) validatePort(port int) error {
 	runtime, ok := m.runtime.(ManagedRuntime)
@@ -244,6 +242,7 @@ func (m *UserManager) applySnapshot(ctx context.Context, snapshot UserSnapshot, 
 	}
 	m.mu.Lock()
 	m.verified = verified
+	m.verifiedVersion++
 	// Emergency expiry changes local service without acknowledging SQL intent.
 	if err == nil && advanceRevision {
 		m.status.AppliedRevision = snapshot.Revision

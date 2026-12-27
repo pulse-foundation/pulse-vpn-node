@@ -15,7 +15,9 @@ The [OpenAPI contract](../api/openapi.yaml) defines the managed endpoint resourc
 
 `GET /api/v1/connection/endpoints` returns the desired set and the shared user/connection revision.
 The applied revision refers to verified local application by this process. It starts at zero on
-restart. Pending and failed revisions include `verifiedEndpoints` with the last locally verified set. Only enabled entries are active. An idle response looks like this:
+restart. The response includes `verifiedEndpoints` when the revisions differ or when local recovery
+changes the verified topology at the same revision. When present, use this set for active listeners.
+Only enabled entries are active. An empty array means no listener is verified. An idle response looks like this:
 
 ```json
 {"schemaVersion":1,"revision":1,"appliedRevision":1,"endpoints":[]}
@@ -43,6 +45,12 @@ Illustrative public values:
   ]
 }
 ```
+
+For `PUT /api/v1/connection`, a fresh key and the current revision can reassert identical RAW
+settings while no XHTTP descriptor exists. This queues a new operation and preserves the REALITY
+keys and short IDs. A different configuration or any saved XHTTP descriptor, including a disabled
+one, returns 409. An exact retry of either PUT returns the original operation even if the port has
+since become reserved. The port check applies to new RAW creates and XHTTP activations.
 
 Send `PUT /api/v1/connection/endpoints/xhttp` with the current revision, bearer authorization
 and a fresh `Idempotency-Key`. For example:

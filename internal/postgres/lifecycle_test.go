@@ -3,6 +3,7 @@ package postgres
 import (
 	"context"
 	"errors"
+	"reflect"
 	"sync"
 	"testing"
 	"time"
@@ -10,6 +11,8 @@ import (
 	"github.com/pulse-foundation/pulse-vpn-node/internal/node"
 	"github.com/pulse-foundation/pulse-vpn-node/internal/traffic"
 )
+
+func allowPort(int) error { return nil }
 
 func connectionRequest(revision int64, key string) node.ConnectionChange {
 	c := node.ConnectionChange{Key: key, ExpectedRevision: revision, ListenPort: 8443}
@@ -26,11 +29,11 @@ func TestManagedIdleConnectionPersistenceAndSingleton(t *testing.T) {
 		t.Fatal("managed idle initialization failed")
 	}
 	c := connectionRequest(1, "create")
-	op, err := s.CreateConnection(ctx, c)
+	op, err := s.CreateConnection(ctx, c, allowPort)
 	if err != nil || op.Revision != 2 || op.State != "queued" {
 		t.Fatal("create connection failed")
 	}
-	replay, err := s.CreateConnection(ctx, c)
+	replay, err := s.CreateConnection(ctx, c, allowPort)
 	if err != nil || replay != op {
 		t.Fatal("idempotent create failed")
 	}
@@ -38,14 +41,25 @@ func TestManagedIdleConnectionPersistenceAndSingleton(t *testing.T) {
 	if err != nil || snapshot.Connection == nil || snapshot.Revision != 2 {
 		t.Fatal("missing desired connection")
 	}
-	originalKey := snapshot.Connection.Reality.PrivateKey
-	c = connectionRequest(2, "same-settings")
-	if _, err = s.CreateConnection(ctx, c); !errors.Is(err, node.ErrConflict) {
-		t.Fatal("second create accepted")
+	original := snapshot.Connection
+	user, err := s.Change(ctx, node.UserChange{Key: "user", ExpectedRevision: 2, Name: "alice", UUID: testUUID, Enabled: true})
+	if err != nil || user.Revision != 3 || s.RecordApply(ctx, user.Revision, "") != nil {
+		t.Fatal("could not coalesce RAW create with user change")
 	}
-	c = connectionRequest(2, "conflict")
+	if prior, err := s.Operation(ctx, op.Revision); err != nil || prior.State != "superseded" {
+		t.Fatal("missing superseded create")
+	}
+	c = connectionRequest(3, "same-settings")
+	retry, err := s.CreateConnection(ctx, c, allowPort)
+	if err != nil || retry.Revision != 4 || retry.State != "queued" {
+		t.Fatal("identical RAW reassertion failed")
+	}
+	if replay, err := s.CreateConnection(ctx, c, allowPort); err != nil || replay != retry {
+		t.Fatal("reassertion replay changed operation")
+	}
+	c = connectionRequest(4, "conflict")
 	c.ListenPort = 9443
-	if _, err = s.CreateConnection(ctx, c); !errors.Is(err, node.ErrConflict) {
+	if _, err = s.CreateConnection(ctx, c, allowPort); !errors.Is(err, node.ErrConflict) {
 		t.Fatal("divergent singleton create accepted")
 	}
 	other, err := Open(ctx, dsn)
@@ -54,11 +68,27 @@ func TestManagedIdleConnectionPersistenceAndSingleton(t *testing.T) {
 	}
 	defer other.Close()
 	snapshot, err = other.InitializeManaged(ctx, nil)
-	if err != nil || snapshot.Connection == nil || snapshot.Connection.Reality.PrivateKey != originalKey || snapshot.Revision != 2 {
+	if err != nil || snapshot.Connection == nil || !reflect.DeepEqual(snapshot.Connection, original) || snapshot.Revision != 4 || len(snapshot.Users) != 1 || snapshot.Users[0].UUID != testUUID {
 		t.Fatal("restart lost configured state or changed key")
 	}
+	for _, field := range []string{"destination", "serverNames", "transport"} {
+		c = connectionRequest(4, "changed-"+field)
+		want := node.ErrConflict
+		switch field {
+		case "destination":
+			c.Reality.Destination = "other.test:443"
+		case "serverNames":
+			c.Reality.ServerNames = []string{"other.test"}
+		case "transport":
+			c.Transport.Type = node.XHTTPID
+			want = node.ErrInvalid
+		}
+		if _, err := other.CreateConnection(ctx, c, allowPort); !errors.Is(err, want) {
+			t.Fatalf("unexpected result for changed %s: %v", field, err)
+		}
+	}
 	c = connectionRequest(1, "stale")
-	if _, err = other.CreateConnection(ctx, c); !errors.Is(err, node.ErrConflict) {
+	if _, err = other.CreateConnection(ctx, c, allowPort); !errors.Is(err, node.ErrConflict) {
 		t.Fatal("stale create accepted")
 	}
 }
@@ -189,7 +219,7 @@ func TestConnectionAndUsersShareRevisionConflict(t *testing.T) {
 	wg.Add(2)
 	go func() {
 		defer wg.Done()
-		_, err := s.CreateConnection(ctx, connectionRequest(1, "connection"))
+		_, err := s.CreateConnection(ctx, connectionRequest(1, "connection"), allowPort)
 		errs <- err
 	}()
 	go func() {
@@ -228,7 +258,7 @@ func TestLifecycleOperationFailureRollsBackAllIntent(t *testing.T) {
 			}
 			revision := int64(1)
 			if kind != "connection" {
-				if _, err := s.CreateConnection(ctx, connectionRequest(revision, "connection")); err != nil {
+				if _, err := s.CreateConnection(ctx, connectionRequest(revision, "connection"), allowPort); err != nil {
 					t.Fatal(err)
 				}
 				revision++
@@ -245,9 +275,9 @@ func TestLifecycleOperationFailureRollsBackAllIntent(t *testing.T) {
 				t.Fatal(err)
 			}
 			if kind == "connection" {
-				_, err = s.CreateConnection(ctx, connectionRequest(revision, "reject"))
+				_, err = s.CreateConnection(ctx, connectionRequest(revision, "reject"), allowPort)
 			} else if kind == "xhttp" {
-				_, err = s.ChangeXHTTP(ctx, xhttpRequest(revision, "reject", true))
+				_, err = s.ChangeXHTTP(ctx, xhttpRequest(revision, "reject", true), allowPort)
 			} else {
 				change := node.UserChange{Kind: kind, Key: "reject", Name: "alice", ExpectedRevision: revision}
 				if kind == "rotate" {

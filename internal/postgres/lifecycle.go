@@ -7,6 +7,7 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"errors"
+	"slices"
 
 	"github.com/jackc/pgx/v5"
 	"github.com/pulse-foundation/pulse-vpn-node/internal/node"
@@ -59,17 +60,35 @@ func (s *Store) InitializeManaged(ctx context.Context, seed *node.VLESS) (node.U
 	return result, nil
 }
 
-func (s *Store) CreateConnection(ctx context.Context, c node.ConnectionChange) (node.Operation, error) {
+func (s *Store) CreateConnection(ctx context.Context, c node.ConnectionChange, validatePort func(int) error) (node.Operation, error) {
 	return s.changeConnection(ctx, c.Key, c.ExpectedRevision, "connection:", c, func(current *node.VLESS) (*node.VLESS, error) {
-		if current != nil {
+		if err := validatePort(c.ListenPort); err != nil {
+			return nil, err
+		}
+		if c.Transport.Type != node.RawID {
+			return nil, node.ErrInvalid
+		}
+		if current == nil {
+			return c.NewSettings()
+		}
+		if current.XHTTP != nil || current.Port != c.ListenPort ||
+			current.Reality.Destination != c.Reality.Destination ||
+			!slices.Equal(current.Reality.ServerNames, c.Reality.ServerNames) {
 			return nil, node.ErrConflict
 		}
-		return c.NewSettings()
+		return current, nil
 	})
 }
 
-func (s *Store) ChangeXHTTP(ctx context.Context, c node.XHTTPChange) (node.Operation, error) {
-	return s.changeConnection(ctx, c.Key, c.ExpectedRevision, "xhttp:", c, c.Settings)
+func (s *Store) ChangeXHTTP(ctx context.Context, c node.XHTTPChange, validatePort func(int) error) (node.Operation, error) {
+	return s.changeConnection(ctx, c.Key, c.ExpectedRevision, "xhttp:", c, func(current *node.VLESS) (*node.VLESS, error) {
+		if c.Enabled {
+			if err := validatePort(c.ListenPort); err != nil {
+				return nil, err
+			}
+		}
+		return c.Settings(current)
+	})
 }
 
 func (s *Store) changeConnection(ctx context.Context, key string, expected int64, kind string, body any, change func(*node.VLESS) (*node.VLESS, error)) (node.Operation, error) {

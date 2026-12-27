@@ -4,11 +4,13 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"io"
 	"net"
 	"net/http"
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"sync/atomic"
 	"testing"
@@ -29,6 +31,29 @@ func TestLiveCoreHelper(t *testing.T) {
 			os.Exit(0)
 		}
 	}
+	if address := os.Getenv("LIVE_XHTTP"); address != "" {
+		x, err := net.Listen("tcp", address)
+		if err != nil {
+			os.Exit(2)
+		}
+		go func() {
+			// Readiness probes connect and close. Only a test request with
+			// data withdraws the listener and acknowledges closure via EOF.
+			for {
+				conn, err := x.Accept()
+				if err != nil {
+					os.Exit(3)
+				}
+				var command [1]byte
+				if n, _ := conn.Read(command[:]); n != 0 {
+					x.Close()
+					conn.Close()
+					return
+				}
+				conn.Close()
+			}
+		}()
+	}
 	l, err := net.Listen("tcp", os.Getenv("LIVE_LISTEN"))
 	if err != nil {
 		os.Exit(2)
@@ -44,6 +69,11 @@ func TestLiveCoreHelper(t *testing.T) {
 }
 
 func liveProcess(t *testing.T, handler http.HandlerFunc) (*Process, *node.VLESS, string) {
+	t.Helper()
+	return liveProcessWithXHTTP(t, handler, 0)
+}
+
+func liveProcessWithXHTTP(t *testing.T, handler http.HandlerFunc, xhttpPort int) (*Process, *node.VLESS, string) {
 	t.Helper()
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if r.URL.Path == "/version" {
@@ -61,6 +91,14 @@ func liveProcess(t *testing.T, handler http.HandlerFunc) (*Process, *node.VLESS,
 	address := l.Addr().String()
 	l.Close()
 	vpn := &node.VLESS{Listen: "127.0.0.1", Port: port, Users: []node.User{{Name: "alice", UUID: "f47ac10b-58cc-4372-a567-0e02b2c3d479"}}, Reality: node.Reality{Destination: "target:8443", PrivateKey: "a2tra2tra2tra2tra2tra2tra2tra2tra2tra2tra2s", ShortIDs: []string{"abcd"}, ServerNames: []string{"target.test"}}}
+	if xhttpPort != 0 {
+		change := node.XHTTPChange{Enabled: true, ListenPort: xhttpPort, Transport: node.XHTTPTransport{Type: "xhttp", Mode: "auto", Path: "/test/"}}
+		vpn, err = change.Settings(vpn)
+		if err != nil {
+			t.Fatal(err)
+		}
+		t.Setenv("LIVE_XHTTP", net.JoinHostPort(vpn.Listen, strconv.Itoa(xhttpPort)))
+	}
 	exe, err := os.Executable()
 	if err != nil {
 		t.Fatal(err)
@@ -482,5 +520,91 @@ func TestApplyStateOccupiedPortPreservesVerifiedRuntime(t *testing.T) {
 	}
 	if _, err = p.Ready(context.Background()); err != nil {
 		t.Fatal("occupied-port failure broke verified listener")
+	}
+}
+
+func TestActiveXHTTPLossDuringRotation(t *testing.T) {
+	for _, tc := range []struct {
+		name                                  string
+		loseSocket, failSweep, failController bool
+	}{
+		{name: "lost socket", loseSocket: true},
+		{name: "failed recovery sweep", loseSocket: true, failSweep: true},
+		{name: "controller failure with socket loss", loseSocket: true, failController: true},
+		{name: "controller failure", failController: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			free, err := net.Listen("tcp", "127.0.0.1:0")
+			if err != nil {
+				t.Fatal(err)
+			}
+			addr := free.Addr().String()
+			port := free.Addr().(*net.TCPAddr).Port
+			free.Close()
+			var calls atomic.Int32
+			p, vpn, _ := liveProcessWithXHTTP(t, func(w http.ResponseWriter, r *http.Request) {
+				if r.URL.Path == "/connections" {
+					if tc.failSweep {
+						w.WriteHeader(500)
+						return
+					}
+					w.Write([]byte(`{"connections":[]}`))
+					return
+				}
+				first := calls.Add(1) == 1
+				if first && tc.loseSocket {
+					conn, err := net.DialTimeout("tcp", addr, time.Second)
+					if err != nil {
+						t.Error("cannot trigger listener loss")
+						return
+					}
+					defer conn.Close()
+					conn.SetDeadline(time.Now().Add(time.Second))
+					if _, err := conn.Write([]byte{1}); err != nil {
+						t.Error("cannot request listener withdrawal")
+						return
+					}
+					if _, err := io.Copy(io.Discard, conn); err != nil {
+						t.Error("listener did not close")
+						return
+					}
+					foreign, err := net.Listen("tcp", addr)
+					if err != nil {
+						t.Error("cannot claim released XHTTP port")
+						return
+					}
+					t.Cleanup(func() { foreign.Close() })
+				}
+				if first && tc.failController {
+					w.WriteHeader(500)
+					return
+				}
+				w.WriteHeader(204)
+			}, port)
+			ctx := t.Context()
+			current := []node.User{{Name: "bob", UUID: "f47ac10b-58cc-4372-a567-0e02b2c3d480"}}
+			err = p.ApplyUsers(ctx, current)
+			if err == nil || calls.Load() != 2 {
+				t.Fatal("expected a failed revision and one recovery attempt")
+			}
+			verified := p.VerifiedConnection()
+			if tc.failSweep {
+				if verified != nil {
+					t.Fatal("failed sweep reported verified recovery")
+				}
+				return
+			}
+			if verified == nil || verified.XHTTP == nil || verified.XHTTP.Enabled == tc.loseSocket {
+				t.Fatal("incorrect recovery after reload")
+			}
+			data, err := os.ReadFile(p.configPath)
+			if err != nil || !strings.Contains(string(data), current[0].UUID) || strings.Contains(string(data), vpn.Users[0].UUID) ||
+				strings.Contains(string(data), "xhttp-config") == tc.loseSocket {
+				t.Fatal("recovery retained the wrong topology or credentials")
+			}
+			if _, err := p.Ready(ctx); err != nil {
+				t.Fatal("recovered topology is not ready")
+			}
+		})
 	}
 }

@@ -2,6 +2,7 @@ package mihomo
 
 import (
 	"context"
+	"strconv"
 
 	"github.com/pulse-foundation/pulse-vpn-node/internal/node"
 )
@@ -17,10 +18,14 @@ func NewAdapter(binary, directory string) *Adapter {
 	return &Adapter{binary: binary, directory: directory}
 }
 
+const controllerPort = 19090
+
+func (a *Adapter) ReservedPorts() []int { return []int{controllerPort} }
+
 func (a *Adapter) Start(ctx context.Context, settings *node.VLESS) (node.Runtime, error) {
 	process, err := Start(ctx, Options{
 		Binary: a.binary, Directory: a.directory,
-		ControllerAddress: "127.0.0.1:19090", VLESS: settings,
+		ControllerAddress: "127.0.0.1:" + strconv.Itoa(controllerPort), VLESS: settings,
 	})
 	if err != nil {
 		return nil, err

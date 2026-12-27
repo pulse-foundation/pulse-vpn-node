@@ -60,11 +60,38 @@ type Live struct {
 	ActiveConnections      int       `json:"activeConnections"`
 }
 
+type Hysteria2Total struct {
+	UploadBytes    int64 `json:"uploadBytes,string"`
+	DownloadBytes  int64 `json:"downloadBytes,string"`
+	OnlineSessions int   `json:"onlineSessions"`
+}
+
+type Hysteria2Batch struct {
+	Generation string
+	Sequence   int64
+	ObservedAt time.Time
+	// Deltas are already attributed to stable user names, even after rotation.
+	Users map[string]Hysteria2Total
+}
+
+type Hysteria2Store interface {
+	StartHysteria2Traffic(context.Context, string) error
+	ApplyHysteria2Traffic(context.Context, Hysteria2Batch) error
+}
+
+type Hysteria2Online struct {
+	Disabled   bool
+	Generation string
+	Sequence   int64
+	Sessions   map[string]int
+}
+
 type UserTotal struct {
-	Name          string `json:"name"`
-	Enabled       bool   `json:"enabled"`
-	UploadBytes   int64  `json:"uploadBytes,string"`
-	DownloadBytes int64  `json:"downloadBytes,string"`
+	Hysteria2     *Hysteria2Total `json:"hysteria2,omitempty"`
+	Name          string          `json:"name"`
+	Enabled       bool            `json:"enabled"`
+	UploadBytes   int64           `json:"uploadBytes,string"`
+	DownloadBytes int64           `json:"downloadBytes,string"`
 	// LastActivityAt is the last committed observation of a positive byte delta,
 	// not a packet timestamp or proof that the client is currently connected.
 	LastActivityAt *time.Time `json:"lastActivityAt"`
@@ -72,10 +99,16 @@ type UserTotal struct {
 }
 
 type Totals struct {
-	AccountingEpoch    string      `json:"accountingEpoch"`
-	AccountingSequence int64       `json:"accountingSequence,string"`
-	ObservedAt         *time.Time  `json:"observedAt"`
-	Users              []UserTotal `json:"users"`
-	ResetCount         int64       `json:"resetCount,string"`
-	SkippedConnections int64       `json:"skippedConnections"`
+	Hysteria2Disabled   bool        `json:"-"`
+	Hysteria2Generation string      `json:"-"`
+	Hysteria2Sequence   int64       `json:"-"`
+	Hysteria2ObservedAt *time.Time  `json:"-"`
+	VLESSGeneration     string      `json:"-"`
+	VLESSSequence       int64       `json:"-"`
+	AccountingEpoch     string      `json:"accountingEpoch"`
+	AccountingSequence  int64       `json:"accountingSequence,string"`
+	ObservedAt          *time.Time  `json:"observedAt"`
+	Users               []UserTotal `json:"users"`
+	ResetCount          int64       `json:"resetCount,string"`
+	SkippedConnections  int64       `json:"skippedConnections"`
 }

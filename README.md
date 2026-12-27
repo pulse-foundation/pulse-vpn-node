@@ -1,9 +1,9 @@
 # Pulse VPN Node
 
-Go server agent for Pulse VPN, running a separate pinned Mihomo process. Pulse remains the control
+Go server agent for Pulse VPN, running pinned Mihomo and optional Hysteria 2 processes. Pulse remains the control
 panel; VPN clients connect directly to this node. This repository is GPLv3.
 
-The complete node provides VLESS + REALITY over raw TCP with Vision or XHTTP, live user management,
+The complete node provides VLESS + REALITY over raw TCP with Vision or XHTTP, optional [Hysteria 2](docs/hysteria2.md), live user management,
 approximate per-user traffic totals, resource metrics, configured network checks and a 15-minute
 in-memory telemetry buffer. PostgreSQL stores users, operations and traffic totals. Pulse owns
 monitoring history; its importer and dashboards are separate work.
@@ -12,7 +12,7 @@ monitoring history; its importer and dashboards are separate work.
 
 | File | Purpose |
 | --- | --- |
-| `compose.yaml` | Complete Linux node: agent + Mihomo, private PostgreSQL, one-off migrations |
+| `compose.yaml` | Complete Linux node: agent + Mihomo + optional Hysteria 2, private PostgreSQL, one-off migrations |
 | `compose.dev.yaml` | Local source build, loopback-only ports, automatic restart disabled |
 | `tests/integration/compose.yaml` | Test overlay on the main node: disposable credentials, clients and local targets |
 
@@ -22,7 +22,7 @@ The agent retains its low-level idle/file-only modes, but these are not the stan
 
 Requires Docker with **Compose 2.24.4 or newer** (`!override` / `!reset` support).
 Running the node needs no host Go installation; integration tests require Go 1.27.5.
-Go 1.27.5, Mihomo v1.19.35 and image inputs are pinned;
+Go 1.27.5, Mihomo v1.19.35, Hysteria 2 v2.14.1 and image inputs are pinned;
 see [dependencies](docs/dependencies.md). GitHub Actions publishes versioned multi-platform images
 to `ghcr.io/pulse-foundation/pulse-vpn-node` when a release is published. Select an explicit release
 tag via `PULSE_NODE_IMAGE`; use `pulse-vpn-node:local` for a local source build.
@@ -140,7 +140,7 @@ database; changing `vless.json` does not reset managed users. Transport changes 
 ## Verify
 
 The Go integration package uses the full node plus the single test overlay. It builds the images
-once, then runs sequential subtests: `Compose`, `Init`, `Postgres`, `Lifecycle`, `Reality`, `Transport`, `XHTTPCreate`, `Users`, `Traffic`
+once, then runs sequential subtests: `Compose`, `Init`, `Postgres`, `Hysteria2`, `Lifecycle`, `Reality`, `Transport`, `XHTTPCreate`, `Users`, `Traffic`
 and `Telemetry`. A failed image preparation stops the suite without retrying in later scenarios. Each Docker scenario
 refuses stale resources and cleans up its own project via
 `t.Cleanup`, including failures. No persistent node settings are needed.
@@ -157,7 +157,7 @@ The default, including CI, builds from the current checkout and checks the resul
 throughout the test run. A regression test also verifies that unsafe Compose configuration stops
 both full and individually selected scenarios before runtime preparation.
 
-These cover effective Compose isolation, authentication/lifecycle, RAW to XHTTP conversion and rollback, live user
+These cover Hysteria 2 alongside VLESS, effective Compose isolation, authentication/lifecycle, RAW to XHTTP conversion and rollback, live user
 changes with existing sessions, database outages, persistent traffic totals and telemetry catch-up.
 They establish local compatibility, not filtering resistance or mobile-app behavior.
 
@@ -202,6 +202,7 @@ publication; the first authorized release will exercise those external steps.
 ## Reference
 
 - [Architecture and core adapter](docs/architecture.md)
+- [Hysteria 2 deployment, TLS and recovery](docs/hysteria2.md)
 - [Live users and migrations](docs/live-users.md)
 - [Approximate traffic accounting](docs/traffic.md)
 - [Telemetry and catch-up API](docs/telemetry.md)

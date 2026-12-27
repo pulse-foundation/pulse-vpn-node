@@ -1,7 +1,7 @@
 # Live user management
 
 Managed connection and user state require the node's own PostgreSQL database. A fresh managed node
-may start idle with no VPN listener. Mihomo v1.19.35 remains the only adapter. The API commits desired state; an
+may start idle with no VPN listener. Mihomo v1.19.35 serves VLESS. The [optional Hysteria 2 adapter](hysteria2.md) shares its access policy. The API commits desired state; an
 application-owned reconciler validates and reloads the running core, without restarting its process.
 Changing users recreates the VLESS listener internally: established unrelated TCP/UDP sessions are
 tested for continuity, but a simultaneous new handshake may need to retry during listener replacement.
@@ -55,6 +55,7 @@ All routes require the existing bearer token; responses use `Cache-Control: no-s
 | --- | --- |
 | `GET /api/v1/users` | Global desired revision, visible user names/enabled state/credentialRevision and runtime status; no UUIDs |
 | `GET /api/v1/connection` | Desired and verified descriptors with their revisions |
+| `GET /api/v1/hysteria2`, `PUT /api/v1/hysteria2` | Inspect or change the optional UDP endpoint |
 | `PUT /api/v1/connection` | Create or reassert the single connection |
 | `PUT /api/v1/connection/transport` | Replace the transport for all accesses |
 | `PUT /api/v1/users/{name}` | Create a user or change enabled state; returns 202 with an operation |
@@ -86,11 +87,14 @@ revision is now old. Reusing a key with different input, stale revisions and dup
 return 409. Invalid input returns 400, missing operation 404, unavailable management 503. An uncertain
 HTTP/DB commit result should be retried with the same key and identical body, never a new key.
 
-An operation is `applied` only after core reload and local version/listener checks. Failed attempts
+An operation is `applied` after the affected runtime changes and local version/listener checks.
+Hysteria 2 settings alone leave the VLESS configuration in place. Failed attempts
 remain retryable; they never roll back desired data or restart the shared core. Concurrent changes
 may coalesce: skipped older operations become `superseded` after the latest revision applies. The
 runtime's `appliedRevision` and `applyingRevision` distinguish this process's observations from durable
 operation history. After restart the runtime observation is re-established, not inferred from SQL.
+A managed Mihomo crash withdraws its published connection until the replacement verifies
+fresh SQL intent. A local database outage keeps the replacement idle.
 
 If the core applies a revision but saving its result fails, the reconciler retries that result before
 applying a newer revision. Until persistence recovers, the current core keeps serving and existing

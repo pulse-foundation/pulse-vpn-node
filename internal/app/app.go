@@ -20,6 +20,16 @@ func run(ctx context.Context, cfg config.Config, adapter node.Core) error {
 }
 
 func runManaged(ctx context.Context, cfg config.Config, adapter node.Core, store node.UserStore) error {
+	return runWithHysteria2(ctx, cfg, adapter, store, nil)
+}
+
+type optionalRuntime interface {
+	node.Hysteria2Runtime
+	ReservedPorts() []int
+	Online() traffic.Hysteria2Online
+}
+
+func runWithHysteria2(ctx context.Context, cfg config.Config, adapter node.Core, store node.UserStore, hy optionalRuntime) error {
 	agentStart := time.Now()
 	// Direct embedding callers may omit telemetry configuration; environment-based
 	// startup has already loaded and validated the explicit settings file.
@@ -35,17 +45,20 @@ func runManaged(ctx context.Context, cfg config.Config, adapter node.Core, store
 		return errors.New("cannot bind management listener")
 	}
 	defer listener.Close()
-	if _, managed := store.(node.ManagedStore); managed {
-		// Start the control plane independently of unverified desired settings.
-		// The single reconciler retries durable intent, including failed creation,
-		// without making a bind failure fatal to management after restart.
-		cfg.VLESS = nil
-	}
-	core, err := adapter.Start(ctx, cfg.VLESS)
-	if err != nil {
-		return err
-	}
+	var core node.Runtime
+	var managed *supervisor
+	var version string
 	coreStart := time.Now()
+	if _, ok := store.(node.ManagedStore); ok {
+		cfg.VLESS = nil
+		managed = supervise(ctx, adapter)
+		core = managed
+	} else {
+		core, err = adapter.Start(ctx, cfg.VLESS)
+		if err != nil {
+			return err
+		}
+	}
 	var joinTelemetry func()
 	defer func() {
 		stopCtx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
@@ -59,23 +72,31 @@ func runManaged(ctx context.Context, cfg config.Config, adapter node.Core, store
 			joinTelemetry()
 		}
 	}()
-	version, err := waitReady(ctx, core)
-	if err != nil {
-		return err
+	if managed == nil {
+		version, err = waitReady(ctx, core)
+		if err != nil {
+			return err
+		}
 	}
 	var manager *node.UserManager
 	var collector *traffic.Collector
 	if store != nil {
-		users, ok := core.(node.UserRuntime)
-		if !ok {
-			return errors.New("selected core does not support live users")
+		ports := []int{listener.Addr().(*net.TCPAddr).Port}
+		if hy != nil {
+			ports = append(ports, hy.ReservedPorts()...)
 		}
-		if _, managed := store.(node.ManagedStore); managed {
-			if _, ok := core.(node.ManagedRuntime); !ok {
-				return errors.New("selected core does not support managed connection snapshots")
+		if managed != nil {
+			manager = node.NewManagedUserManager(store, managed, ports...)
+		} else {
+			users, ok := core.(node.UserRuntime)
+			if !ok {
+				return errors.New("selected core does not support live users")
 			}
+			manager = node.NewUserManager(store, users, ports...)
 		}
-		manager = node.NewUserManager(store, users, listener.Addr().(*net.TCPAddr).Port)
+		if hy != nil {
+			manager.WithHysteria2(hy)
+		}
 		workerCtx, cancel := context.WithCancel(ctx)
 		done := make(chan struct{})
 		go func() { defer close(done); manager.Run(workerCtx) }()
@@ -88,6 +109,9 @@ func runManaged(ctx context.Context, cfg config.Config, adapter node.Core, store
 			collector, err = traffic.NewCollector(source, trafficStore)
 			if err != nil {
 				return err
+			}
+			if hy != nil {
+				collector.WithHysteria2(hy.Online)
 			}
 			trafficCtx, cancelTraffic := context.WithCancel(ctx)
 			trafficDone := make(chan struct{})

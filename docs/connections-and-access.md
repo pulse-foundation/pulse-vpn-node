@@ -93,6 +93,7 @@ upgrading. Migration and restore reject an active XHTTP descriptor. An absent or
 descriptor preserves RAW and drops the unused XHTTP material. Schema 7 upgrades through
 008 and 009 without changing the user ledger or RAW keys.
 
-Logical backups use format 1, schema 9 and retain the external field `state.connection_settings`. They include the active connection secrets. Protect
+Migration 010 leaves VLESS settings unchanged and adds optional [Hysteria 2](hysteria2.md).
+Logical backups use format 1, schema 10 and retain the external field `state.connection_settings`. They include the active connection secrets. Protect
 them as secrets and restore to a fresh migrated database. Schemas 6 and 7 restore as RAW.
 Verify the expected transport and current access policy before publishing the listener.

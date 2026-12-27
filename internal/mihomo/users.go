@@ -11,6 +11,7 @@ import (
 	"strconv"
 	"time"
 
+	"github.com/pulse-foundation/pulse-vpn-node/internal/listener"
 	"github.com/pulse-foundation/pulse-vpn-node/internal/node"
 )
 
@@ -118,7 +119,7 @@ func (p *Process) reload(ctx context.Context, candidate, previous *node.VLESS) e
 	var before string
 	if candidate != nil {
 		var err error
-		before, err = listenerInode(ctx, p.cmd.Process.Pid, candidate.Port)
+		before, err = listener.TCP(ctx, p.cmd.Process.Pid, candidate.Port)
 		if err != nil {
 			return err
 		}
@@ -202,7 +203,7 @@ func (p *Process) withdrawListener(ctx context.Context, port int) error {
 	if err = p.controller.Apply(ctx, idle); err != nil {
 		return err
 	}
-	inode, err := listenerInode(ctx, p.cmd.Process.Pid, port)
+	inode, err := listener.TCP(ctx, p.cmd.Process.Pid, port)
 	if err != nil || inode != "" {
 		return errors.New("VLESS listener withdrawal unverified")
 	}

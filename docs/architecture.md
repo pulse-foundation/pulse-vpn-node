@@ -1,7 +1,7 @@
 # Pulse VPN Node architecture baseline
 
-Status: implemented node baseline, 2026-10-30. The executable covers the agent/core lifecycle,
-authenticated API, VLESS + REALITY over RAW with Vision or XHTTP, live users, traffic accounting and buffered telemetry.
+Status: implemented node baseline. The executable covers the agent/core lifecycle,
+authenticated API, VLESS + REALITY over RAW with Vision or XHTTP, optional Hysteria 2, live users, traffic accounting and buffered telemetry.
 User requirements take precedence.
 
 The current startup slice reads a bounded, validated JSON file through `internal/config` into the
@@ -26,12 +26,12 @@ converts the schema 8 wrapper to explicit RAW after XHTTP withdrawal. Legacy sta
 ## Responsibilities and deployment
 
 Pulse owns the operator UI, fleet management, and global policy. This node exposes an authenticated
-API and applies its locally persisted users/settings to Mihomo. Client VPN traffic travels directly
+API and applies its locally persisted users/settings to both active servers. Client VPN traffic travels directly
 through the VPS. An unavailable Pulse control panel must not terminate established node service.
 The agent also collects VPS utilization and outbound network health. Pulse owns monitoring history,
 graphs, alerts, and notification delivery; the node exposes current observations through its API.
 
-Start with Go plus a separate Mihomo executable in one container and PostgreSQL in another Compose
+Run Go, Mihomo and optional Hysteria 2 in one container and PostgreSQL in another Compose
 service. The agent owns child startup, reload, failure reporting, and shutdown. Docker/Compose owns
 container restart and PostgreSQL lifetime. Do not put a Docker client, host bootstrapper, Redis,
 frontend, or a second public administration panel in this service.
@@ -43,7 +43,7 @@ the same runtime services, substituting disposable credentials and isolated clie
 published ports. Persistent settings belong outside the image; test fixtures stay under tests.
 
 The management API can bind inside the container but is published on host loopback for SSH access.
-The Mihomo controller stays on container loopback. PostgreSQL is reachable only on the Compose
+The Mihomo controller and Hysteria 2 authentication and statistics stay on container loopback. PostgreSQL is reachable only on the Compose
 network. Publish only the intended VPN listener publicly. Do not add TUN, NET_ADMIN, privileged
 mode, or host networking merely because Mihomo supports them; select networking when real port and
 client-address requirements justify it. Run with the least privileges needed for the chosen ports.
@@ -88,13 +88,15 @@ internal/traffic/          observations, attribution, deltas and collector loop
 internal/telemetry/        VPS/container/process metrics, network probes, current snapshots
 internal/postgres/         concrete SQL queries, repositories and transaction boundaries
 internal/httpapi/          auth, request/response DTOs, routes and error mapping
+internal/hysteria2/         HTTP Auth, session revocation, child supervision and delta collection
+internal/listener/          Linux socket ownership checks
 internal/postgres/migrations/ reviewed versioned SQL migrations
 api/openapi.yaml           external HTTP contract
 compose.yaml               full node + PostgreSQL + one-off migration
 compose.dev.yaml           local build, loopback ports and restart policy
 tests/integration/compose.yaml disposable peers/fixtures over the main Compose
 deploy/                    non-secret configuration examples
-Dockerfile                 reproducible agent + Mihomo image
+Dockerfile                 reproducible agent + Mihomo + Hysteria 2 image
 docs/                      maintained architecture and operational documentation
 .agents/skills/            narrowly routed project workflows
 ```
@@ -136,6 +138,17 @@ A future sing-box adapter must implement the same contracts and its own compatib
 be wired and packaged explicitly. Its binary/settings and selection belong to composition and
 deployment; there is no automatic discovery, runtime switching, sing-box stub or silent fallback.
 The existing `PULSE_NODE_MIHOMO_BINARY` setting remains Mihomo-specific.
+
+[Hysteria 2](hysteria2.md) is a managed opt-in UDP endpoint. The app supplies its adapter
+to the same user reconciler. It has a distinct lifecycle and does not change `node.Core.Start`
+or the VLESS transport. The writer attempts both application paths and advances the shared
+revision only after both succeed. A process failure on this optional path leaves VLESS and
+the management API available. The app supervises managed Mihomo independently. A failed
+child withdraws readiness and the verified connection. It is reaped before a replacement
+starts idle with exponential delays capped at 15 seconds. The policy writer takes a fresh
+SQL snapshot for each new generation. The collector fences stale observations and resets
+only the VLESS checkpoints. The API, Hysteria 2 and telemetry remain available. File-only
+instances still exit when the core fails.
 
 The optional `node.UserRuntime` contract now provides live user replacement and targeted revoked
 session sweeps; `node.UserStore` persists intent independently of the adapter. The application owns
@@ -218,7 +231,7 @@ rebaseline over invented precision. Never turn a reset into a negative increment
 If a connection disappears, keep the last committed total without estimating its final bytes;
 prune checkpoints only under a documented retention policy that accounts for temporary reappearance.
 
-The intended default is one agent owning one child. If the agent dies, the container lifecycle should
+The agent owns one Mihomo and at most one Hysteria 2 child. If the agent dies, the container lifecycle should
 not leave an orphan child or launch a duplicate on restart. Adoption/recovery tests must nevertheless
 not equate agent restart with confirmed core restart. A transient DB outage should leave the last
 working core serving; reject mutations that cannot be persisted and expose degraded management health.
@@ -363,7 +376,7 @@ fits the currently accepted approximate accounting and independently pinned core
 boundary unless a demonstrated requirement changes it. PostgreSQL was chosen for local persistence;
 do not silently substitute SQLite or depend on the central Pulse database for each connection.
 
-The supported protocol is VLESS + REALITY over raw TCP or XHTTP. sing-box integration, other protocols,
+Supported protocols are VLESS + REALITY over raw TCP or XHTTP, and managed Hysteria 2. Other protocols,
 exact billing, and a custom Mihomo fork are outside the initial scope. This node does not replace
 client applications or generate a second management UI.
 
@@ -425,7 +438,7 @@ external deployment configuration are not part of this database export; the cont
 and validate its deployment/image manifest separately.
 
 Stop the destination and run explicit migrations into an empty database before `restore`. The
-command reads bounded JSON `{snapshot,currentIntent}` on stdin. Restore accepts schema 9 and compatible RAW backups from schemas 6–8. Fence the old installation, provision
+command reads bounded JSON `{snapshot,currentIntent}` on stdin. Restore accepts schemas 9 and 10 and compatible RAW backups from schemas 6–8. Fence the old installation, provision
 fresh management credentials, retire old telemetry enrollment and reconcile the authoritative
 controller ledger before exposing a replacement. Node cannot independently authenticate a remote
 controller's administrative history: this privileged transport trusts that input.
@@ -466,7 +479,7 @@ the saved tar/config ID is published without rebuilding. Both native Linux archi
 must pass the complete suite. Publication verifies registry manifest digests against the
 saved config IDs and uploads `pulse-node-release.json` last as the readiness marker.
 Manifest v1 contains `version`, `commit`, `verifiedAt`, `protocolVersion: 1`,
-`schemaVersion: 9`, and `architectures.amd64` / `architectures.arm64`, each with immutable
+`schemaVersion: 10`, and `architectures.amd64` / `architectures.arm64`, each with immutable
 `reference` and config `imageId`. Registry manifest digests and Docker config IDs are
 different identifiers. SQL schema metadata describes compatibility; it does not promise
 an automatic schema upgrade.

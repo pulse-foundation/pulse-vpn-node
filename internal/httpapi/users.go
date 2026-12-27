@@ -68,10 +68,11 @@ func userRoutes(mux *http.ServeMux, manager *node.UserManager) {
 			return
 		}
 		body := struct {
-			AccessPolicy     json.RawMessage `json:"accessPolicy"`
-			UUID             string          `json:"uuid"`
-			Enabled          *bool           `json:"enabled"`
-			ExpectedRevision *int64          `json:"expectedRevision"`
+			AccessPolicy      json.RawMessage `json:"accessPolicy"`
+			Hysteria2Password json.RawMessage `json:"hysteria2Password"`
+			UUID              string          `json:"uuid"`
+			Enabled           *bool           `json:"enabled"`
+			ExpectedRevision  *int64          `json:"expectedRevision"`
 		}{}
 		r.Body = http.MaxBytesReader(w, r.Body, 4096)
 		decoder := json.NewDecoder(r.Body)
@@ -92,7 +93,12 @@ func userRoutes(mux *http.ServeMux, manager *node.UserManager) {
 			userError(w, err)
 			return
 		}
-		operation, err := manager.Change(ctx, node.UserChange{AccessPolicy: policy, Key: r.Header.Get("Idempotency-Key"), Name: r.PathValue("name"), UUID: body.UUID, Enabled: *body.Enabled, ExpectedRevision: *body.ExpectedRevision})
+		password, err := decodeHysteria2Password(body.Hysteria2Password)
+		if err != nil {
+			userError(w, err)
+			return
+		}
+		operation, err := manager.Change(ctx, node.UserChange{AccessPolicy: policy, Hysteria2Password: password, Key: r.Header.Get("Idempotency-Key"), Name: r.PathValue("name"), UUID: body.UUID, Enabled: *body.Enabled, ExpectedRevision: *body.ExpectedRevision})
 		if err != nil {
 			userError(w, err)
 			return
@@ -110,9 +116,10 @@ func userRoutes(mux *http.ServeMux, manager *node.UserManager) {
 				return
 			}
 			var body struct {
-				AccessPolicy     json.RawMessage `json:"accessPolicy"`
-				ExpectedRevision *int64          `json:"expectedRevision"`
-				UUID             *string         `json:"uuid"`
+				AccessPolicy      json.RawMessage `json:"accessPolicy"`
+				Hysteria2Password json.RawMessage `json:"hysteria2Password"`
+				ExpectedRevision  *int64          `json:"expectedRevision"`
+				UUID              *string         `json:"uuid"`
 			}
 			r.Body = http.MaxBytesReader(w, r.Body, 4096)
 			decoder := json.NewDecoder(r.Body)
@@ -137,7 +144,12 @@ func userRoutes(mux *http.ServeMux, manager *node.UserManager) {
 				userError(w, node.ErrInvalid)
 				return
 			}
-			operation, err := manager.Change(ctx, node.UserChange{AccessPolicy: policy, Kind: route.kind, Key: r.Header.Get("Idempotency-Key"), Name: r.PathValue("name"), UUID: uuid, ExpectedRevision: *body.ExpectedRevision})
+			password, err := decodeHysteria2Password(body.Hysteria2Password)
+			if err != nil {
+				userError(w, err)
+				return
+			}
+			operation, err := manager.Change(ctx, node.UserChange{AccessPolicy: policy, Hysteria2Password: password, Kind: route.kind, Key: r.Header.Get("Idempotency-Key"), Name: r.PathValue("name"), UUID: uuid, ExpectedRevision: *body.ExpectedRevision})
 			if err != nil {
 				userError(w, err)
 				return
@@ -211,4 +223,15 @@ func decodeAccessPolicy(raw json.RawMessage) (*node.AccessPolicyChange, error) {
 		deadline = &t
 	}
 	return &node.AccessPolicyChange{Revision: *body.Revision, ExpiresAt: deadline, Renew: *body.Renew, Recovery: body.Recovery}, nil
+}
+
+func decodeHysteria2Password(raw json.RawMessage) (string, error) {
+	if raw == nil {
+		return "", nil
+	}
+	var password string
+	if json.Unmarshal(raw, &password) != nil || password == "" {
+		return "", node.ErrInvalid
+	}
+	return password, nil
 }

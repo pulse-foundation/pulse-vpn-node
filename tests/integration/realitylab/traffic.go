@@ -17,6 +17,11 @@ import (
 )
 
 type trafficUser struct {
+	Hysteria2 *struct {
+		Upload   string `json:"uploadBytes"`
+		Download string `json:"downloadBytes"`
+		Online   int    `json:"onlineSessions"`
+	} `json:"hysteria2"`
 	Name     string `json:"name"`
 	Enabled  bool   `json:"enabled"`
 	Upload   string `json:"uploadBytes"`
@@ -112,6 +117,10 @@ func sameTraffic(a, b trafficSnapshot) bool {
 // Wait for three distinct successful collector observations with equal totals.
 // Numerous API reads between polls must not change the source's observation time.
 func stableTraffic() (trafficSnapshot, error) {
+	return stableTrafficWhen(func(trafficSnapshot) bool { return true })
+}
+
+func stableTrafficWhen(accept func(trafficSnapshot) bool) (trafficSnapshot, error) {
 	deadline := time.Now().Add(30 * time.Second)
 	var last trafficSnapshot
 	stable, cached := 0, false
@@ -126,7 +135,7 @@ func stableTraffic() (trafficSnapshot, error) {
 				cached = true
 			}
 			last = s
-			if stable >= 2 && cached {
+			if stable >= 2 && cached && accept(s) {
 				return s, nil
 			}
 		}

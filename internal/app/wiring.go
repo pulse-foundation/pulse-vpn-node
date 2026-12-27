@@ -6,6 +6,7 @@ import (
 	"time"
 
 	"github.com/pulse-foundation/pulse-vpn-node/internal/config"
+	"github.com/pulse-foundation/pulse-vpn-node/internal/hysteria2"
 	"github.com/pulse-foundation/pulse-vpn-node/internal/mihomo"
 	"github.com/pulse-foundation/pulse-vpn-node/internal/postgres"
 )
@@ -28,7 +29,7 @@ func Run(ctx context.Context, cfg config.Config) error {
 	if err != nil {
 		return err
 	}
-	return runManaged(ctx, cfg, adapter, store)
+	return runWithHysteria2(ctx, cfg, adapter, store, hysteria2.New("/usr/local/bin/hysteria", cfg.RuntimeDir, store))
 }
 
 func Migrate(ctx context.Context, cfg config.Config) error {

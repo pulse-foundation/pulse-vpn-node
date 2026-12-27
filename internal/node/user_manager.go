@@ -2,6 +2,7 @@ package node
 
 import (
 	"context"
+	"reflect"
 	"slices"
 	"sync"
 	"time"
@@ -23,9 +24,17 @@ type UsersView struct {
 // UserManager has one application-owned writer. API calls only commit intent;
 // polling and retries survive the lifetime of any individual HTTP request.
 type UserManager struct {
+	hy                 Hysteria2Runtime
+	hyEnabled          bool
+	hyRevision         int64
+	latestPolicy       UserSnapshot // most recent SQL policy, independent of VLESS availability
+	verifiedSettings   *VLESS       // writer-owned, including effective users
 	reservedPorts      []int
 	store              UserStore
 	runtime            UserRuntime
+	source             ManagedRuntimeSource
+	generation         string
+	attempted          bool
 	mu                 sync.RWMutex
 	status             UserRuntimeStatus
 	applied            UserSnapshot // writer-owned; never exposed to HTTP callers
@@ -41,10 +50,49 @@ type UserManager struct {
 func NewUserManager(store UserStore, runtime UserRuntime, reservedPorts ...int) *UserManager {
 	return &UserManager{now: time.Now, reservedPorts: slices.Clone(reservedPorts), store: store, runtime: runtime, status: UserRuntimeStatus{CleanupState: "pending"}}
 }
+func NewManagedUserManager(store UserStore, source ManagedRuntimeSource, reservedPorts ...int) *UserManager {
+	m := NewUserManager(store, nil, reservedPorts...)
+	m.source = source
+	return m
+}
+
+func (m *UserManager) currentGeneration() bool {
+	if m.source == nil {
+		return true
+	}
+	_, generation := m.source.Current()
+	return generation != "" && generation == m.generation
+}
+
+// Only the writer swaps its target. A fresh SQL read must follow capture of
+// the new child, so an earlier read can never resurrect revoked credentials.
+func (m *UserManager) selectRuntime() {
+	if m.source == nil {
+		return
+	}
+	runtime, generation := m.source.Current()
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	if m.generation != generation {
+		m.generation = generation
+		m.attempted = false
+		m.verified = nil
+		m.verifiedSettings = nil
+		m.verifiedVersion++
+		m.applied = UserSnapshot{}
+		m.recorded = false
+		m.status = UserRuntimeStatus{CleanupState: "pending"}
+	}
+	m.runtime = runtime
+}
+
 func (m *UserManager) Managed() bool { _, ok := m.store.(ManagedStore); return ok }
 func (m *UserManager) Connection() *Connection {
 	m.mu.RLock()
 	defer m.mu.RUnlock()
+	if !m.currentGeneration() {
+		return nil
+	}
 	public, _ := DescribeConnection(m.verified)
 	return public
 }
@@ -57,11 +105,15 @@ func (m *UserManager) CreateConnection(ctx context.Context, c ConnectionChange) 
 	return store.CreateConnection(ctx, c, m.validatePort)
 }
 func (m *UserManager) validatePort(port int) error {
-	runtime, ok := m.runtime.(ManagedRuntime)
-	if !ok {
+	var reserved []int
+	if m.source != nil {
+		reserved = m.source.ReservedPorts()
+	} else if runtime, ok := m.runtime.(ManagedRuntime); ok {
+		reserved = runtime.ReservedPorts()
+	} else {
 		return ErrUnavailable
 	}
-	if slices.Contains(m.reservedPorts, port) || slices.Contains(runtime.ReservedPorts(), port) {
+	if slices.Contains(m.reservedPorts, port) || slices.Contains(reserved, port) {
 		return ErrInvalid
 	}
 	return nil
@@ -70,6 +122,9 @@ func (m *UserManager) validatePort(port int) error {
 func (m *UserManager) Status() UserRuntimeStatus {
 	m.mu.RLock()
 	defer m.mu.RUnlock()
+	if !m.currentGeneration() {
+		return UserRuntimeStatus{CleanupState: "retrying", Error: "VLESS unavailable"}
+	}
 	return m.status
 }
 func (m *UserManager) View(ctx context.Context) (UsersView, error) {
@@ -80,6 +135,9 @@ func (m *UserManager) View(ctx context.Context) (UsersView, error) {
 	return UsersView{Recovery: snapshot.Recovery, Revision: snapshot.Revision, Users: snapshot.Users, Runtime: m.Status()}, nil
 }
 func (m *UserManager) Change(ctx context.Context, change UserChange) (Operation, error) {
+	if change.Hysteria2Password != "" && !m.Hysteria2Supported() {
+		return Operation{}, ErrInvalid
+	}
 	return m.store.Change(ctx, change)
 }
 func (m *UserManager) Operation(ctx context.Context, revision int64) (Operation, error) {
@@ -87,6 +145,13 @@ func (m *UserManager) Operation(ctx context.Context, revision int64) (Operation,
 }
 
 func (m *UserManager) Run(ctx context.Context) {
+	if m.hy != nil {
+		defer func() {
+			stop, cancel := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
+			defer cancel()
+			m.hy.Stop(stop)
+		}()
+	}
 	delay := time.Second
 	for ctx.Err() == nil {
 		failed := m.step(ctx)
@@ -109,6 +174,7 @@ func (m *UserManager) Run(ctx context.Context) {
 }
 
 func (m *UserManager) step(ctx context.Context) bool {
+	m.selectRuntime()
 	message := ""
 	now := m.now().UTC() // UTC strips Go's monotonic reading; deadlines are wall-clock values.
 	readCtx, cancel := context.WithTimeout(ctx, 2*time.Second)
@@ -123,11 +189,17 @@ func (m *UserManager) step(ctx context.Context) bool {
 	if err != nil {
 		message = "desired user state unavailable"
 	} else {
+		m.latestPolicy = snapshot
+	}
+	hyErr := m.reconcileHysteria2(ctx, m.latestPolicy, err == nil)
+	if err == nil {
 		m.expiryObservations = nil // SQL committed the matching epochs or an explicit newer renewal superseded them.
 		// Do not overwrite a verified result whose durable acknowledgement is
 		// still pending. Retry it before the next runtime transition, even when
 		// that newer transition will fail. Existing revocation sweeps continue.
-		if !m.recordApplied(ctx) {
+		if m.runtime == nil {
+			message = "VLESS unavailable"
+		} else if !m.recordApplied(ctx) {
 			message = "user application result unavailable"
 		} else if snapshot.Revision != m.applied.Revision {
 			// An errored controller call may already have applied. Never keep
@@ -141,16 +213,28 @@ func (m *UserManager) step(ctx context.Context) bool {
 			applyCtx, cancel := context.WithTimeout(ctx, 20*time.Second)
 			err = m.applySnapshot(applyCtx, snapshot, true)
 			cancel()
-			if err != nil {
+			if err == nil && !m.generationVerified() {
+				err = ErrUnavailable
+			}
+			if err != nil || hyErr != nil {
 				message = "user configuration application failed"
+				if hyErr != nil && err == nil {
+					message = "Hysteria 2 application failed"
+				}
 				saveCtx, cancel := context.WithTimeout(ctx, 2*time.Second)
 				_ = m.store.RecordApply(saveCtx, snapshot.Revision, message)
 				cancel()
 			} else {
 				m.applied = snapshot
+				m.mu.Lock()
+				m.status.AppliedRevision = snapshot.Revision
+				m.mu.Unlock()
 				m.emergencyPending = false
 				m.recorded = false
 			}
+		}
+		if message == "" && hyErr != nil {
+			message = "Hysteria 2 application failed"
 		}
 		if message == "" && !m.recordApplied(ctx) {
 			message = "user application result unavailable"
@@ -159,20 +243,13 @@ func (m *UserManager) step(ctx context.Context) bool {
 	// A local DB/result-write outage must not extend a known deadline. Remove
 	// only expired credentials from the latest attempted snapshot, keep sweeping,
 	// and persist the observed deadline before any later re-enable after recovery.
-	emergency := m.cleanup
-	emergency.Users = slices.Clone(emergency.Users)
-	due := false
-	for i, u := range emergency.Users {
-		if u.ExpiryEnforcedRevision == 0 && u.ExpiresAt != nil && !now.Before(*u.ExpiresAt) {
-			emergency.Users[i].ExpiryEnforcedRevision = emergency.Revision
-			m.expiryObservations = append(m.expiryObservations, AccessExpiryObservation{Name: u.Name, RenewalRevision: u.RenewalRevision, ObservedAt: now})
-			due = true
-		}
-	}
-	if due || m.emergencyPending {
-		m.cleanup = emergency
+	// Only the latest SQL policy owns renewal epochs. The cleanup snapshot
+	// can belong to a dead child or predate an acknowledged renewal.
+	m.expiryObservations = latchExpired(&m.latestPolicy, now, m.expiryObservations)
+	due := len(latchExpired(&m.cleanup, now, nil)) != 0
+	if (due || m.emergencyPending) && (m.source == nil || m.attempted) {
 		applyCtx, cancel := context.WithTimeout(ctx, 20*time.Second)
-		err := m.applySnapshot(applyCtx, emergency, false)
+		err := m.applySnapshot(applyCtx, m.cleanup, false)
 		cancel()
 		m.emergencyPending = err != nil
 		if err != nil {
@@ -180,7 +257,7 @@ func (m *UserManager) step(ctx context.Context) bool {
 		}
 	}
 	cleanup := "pending"
-	if m.cleanup.Revision > 0 {
+	if m.cleanup.Revision > 0 && m.runtime != nil && (m.source == nil || m.attempted) {
 		sweepCtx, cancel := context.WithTimeout(ctx, 3*time.Second)
 		closed, err := m.runtime.SweepRevoked(sweepCtx, m.cleanup.Revoked())
 		cancel()
@@ -194,7 +271,7 @@ func (m *UserManager) step(ctx context.Context) bool {
 				message = "session cleanup pending"
 			}
 		}
-		if m.cleanup.Revision != m.applied.Revision {
+		if m.cleanup.Revision != m.applied.Revision || hyErr != nil {
 			cleanup = "retrying"
 		}
 	}
@@ -204,7 +281,51 @@ func (m *UserManager) step(ctx context.Context) bool {
 	return message != ""
 }
 
+// Copy on first expiry so other holders of this snapshot remain immutable.
+// The local latch prevents duplicate observations across failed SQL retries.
+func latchExpired(snapshot *UserSnapshot, now time.Time, observations []AccessExpiryObservation) []AccessExpiryObservation {
+	initial := len(observations)
+	for i, u := range snapshot.Users {
+		if u.ExpiryEnforcedRevision != 0 || u.ExpiresAt == nil || now.Before(*u.ExpiresAt) {
+			continue
+		}
+		if len(observations) == initial {
+			snapshot.Users = slices.Clone(snapshot.Users)
+		}
+		snapshot.Users[i].ExpiryEnforcedRevision = snapshot.Revision
+		observations = append(observations, AccessExpiryObservation{Name: u.Name, RenewalRevision: u.RenewalRevision, ObservedAt: now})
+	}
+	return observations
+}
+
+func (m *UserManager) reconcileHysteria2(ctx context.Context, snapshot UserSnapshot, fresh bool) error {
+	if m.hy == nil || snapshot.Revision == 0 {
+		return nil
+	}
+	m.mu.Lock()
+	m.hyEnabled = snapshot.Hysteria2 != nil && snapshot.Hysteria2.Enabled
+	m.hyRevision = snapshot.Revision
+	m.mu.Unlock()
+	apply, cancel := context.WithTimeout(ctx, 4*time.Second)
+	defer cancel()
+	if !fresh {
+		// Retain attempted policy for expiry and revocation, but do not
+		// launch a child or authorize a new session from stale intent.
+		snapshot.Revision = 0
+	}
+	return m.hy.Reconcile(apply, snapshot)
+}
+
+func (m *UserManager) generationVerified() bool {
+	m.mu.RLock()
+	defer m.mu.RUnlock()
+	return m.currentGeneration()
+}
+
 func (m *UserManager) recordApplied(ctx context.Context) bool {
+	if !m.generationVerified() {
+		return false
+	}
 	if m.applied.Revision == 0 || m.recorded {
 		return true
 	}
@@ -218,6 +339,9 @@ func (m *UserManager) recordApplied(ctx context.Context) bool {
 }
 
 func (m *UserManager) applySnapshot(ctx context.Context, snapshot UserSnapshot, advanceRevision bool) error {
+	if m.runtime == nil {
+		return ErrUnavailable
+	}
 	if !snapshot.Managed {
 		return m.runtime.ApplyUsers(ctx, snapshot.Active())
 	}
@@ -231,12 +355,19 @@ func (m *UserManager) applySnapshot(ctx context.Context, snapshot UserSnapshot, 
 		v.Users = snapshot.Active()
 		settings = &v
 	}
+	// An HY2-only change must not reload the VLESS listener. Compare
+	// effective settings, not just desired revisions or user names.
+	if m.hy != nil && settings != nil && reflect.DeepEqual(m.verifiedSettings, settings) {
+		return nil
+	}
+	m.verifiedSettings = nil
 	// A controller call can change the socket before its result arrives. Do
 	// not advertise the previous transport during an unverified transition.
 	m.mu.Lock()
 	m.verified = nil
 	m.verifiedVersion++
 	m.mu.Unlock()
+	m.attempted = true
 	err := runtime.ApplyState(ctx, settings)
 	verified := snapshot.Connection
 	if err != nil {
@@ -251,8 +382,11 @@ func (m *UserManager) applySnapshot(ctx context.Context, snapshot UserSnapshot, 
 	m.verified = verified
 	m.verifiedVersion++
 	// Emergency expiry changes local service without acknowledging SQL intent.
-	if err == nil && advanceRevision {
-		m.status.AppliedRevision = snapshot.Revision
+	if err == nil {
+		m.verifiedSettings = settings
+		if advanceRevision && m.hy == nil {
+			m.status.AppliedRevision = snapshot.Revision
+		}
 	}
 	m.mu.Unlock()
 	return err

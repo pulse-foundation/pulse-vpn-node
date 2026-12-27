@@ -21,6 +21,7 @@ type UserRuntime interface {
 }
 
 type ManagedUser struct {
+	Hysteria2PasswordHash         string     `json:"-"`
 	ReleasedRecoveryHoldID        string     `json:"releasedRecoveryHoldId,omitempty"`
 	RecoveryReleasePolicyRevision int64      `json:"recoveryReleasePolicyRevision,omitempty"`
 	RecoveryHoldID                string     `json:"recoveryHoldId,omitempty"`
@@ -43,6 +44,7 @@ type RecoveryStatus struct {
 }
 
 type UserSnapshot struct {
+	Hysteria2    *Hysteria2Settings
 	Recovery     *RecoveryStatus
 	Revision     int64
 	Users        []ManagedUser
@@ -82,13 +84,14 @@ func (s UserSnapshot) Revoked() []string {
 // explicit rotation, omitted for enable/disable and deletion. Retired UUIDs are
 // never reused; rotation preserves enabled state and accounting.
 type UserChange struct {
-	AccessPolicy     *AccessPolicyChange
-	Kind             string // empty/update, delete, or rotate
-	Key              string
-	Name             string
-	UUID             string
-	Enabled          bool
-	ExpectedRevision int64
+	Hysteria2Password string
+	AccessPolicy      *AccessPolicyChange
+	Kind              string // empty/update, delete, or rotate
+	Key               string
+	Name              string
+	UUID              string
+	Enabled           bool
+	ExpectedRevision  int64
 }
 type Operation struct {
 	Revision int64  `json:"revision"`
@@ -116,7 +119,16 @@ type ManagedStore interface {
 	CreateConnection(context.Context, ConnectionChange, func(int) error) (Operation, error)
 	ChangeTransport(context.Context, TransportChange, func(int) error) (Operation, error)
 }
+
+// ManagedRuntimeSource exposes one owned, currently live generation. A nil
+// runtime means the listener is unavailable and cannot accept a configuration.
+type ManagedRuntimeSource interface {
+	Current() (ManagedRuntime, string)
+	ReservedPorts() []int
+}
+
 type ManagedRuntime interface {
+	UserRuntime
 	// ReservedPorts identifies runtime-owned TCP ports that a listener must not use.
 	// This admission check is independent of whether a VPN listener is already active.
 	ReservedPorts() []int

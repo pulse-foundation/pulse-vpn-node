@@ -22,6 +22,8 @@ type Status struct {
 }
 
 type Capabilities struct {
+	Hysteria2Version           int      `json:"hysteria2Version,omitempty"`
+	Hysteria2Ready             *bool    `json:"hysteria2Ready,omitempty"`
 	ConnectionTransports       []string `json:"connectionTransports,omitempty"`
 	ConnectionTransportVersion int      `json:"connectionTransportVersion,omitempty"`
 	TelemetryPushVersion       int      `json:"telemetryPushVersion"`
@@ -63,6 +65,7 @@ func NewWithServices(token string, vpnConfigured bool, check func(context.Contex
 	mux := http.NewServeMux()
 	connectionRoutes(mux, services.StartupVLESS, services.Users)
 	userRoutes(mux, services.Users)
+	hysteria2Routes(mux, services.Users)
 	trafficRoutes(mux, services.Traffic)
 	telemetryRoutes(mux, services.Telemetry, services.SampleInterval, services.ProbeInterval)
 	mux.HandleFunc("GET /api/v1/status", func(w http.ResponseWriter, r *http.Request) {
@@ -92,6 +95,10 @@ func NewWithServices(token string, vpnConfigured bool, check func(context.Contex
 			}
 		}
 
+		if managed && services.Users.Hysteria2Supported() {
+			status.Capabilities.Hysteria2Version = 1
+			status.Capabilities.Hysteria2Ready = services.Users.Hysteria2Ready()
+		}
 		if services.TelemetryDelivery != nil {
 			status.Capabilities.TelemetryPushVersion = 1
 			delivery := services.TelemetryDelivery.Status()

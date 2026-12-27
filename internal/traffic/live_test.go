@@ -121,7 +121,7 @@ func TestCollectorLiveContinuity(t *testing.T) {
 				case "accounting-epoch":
 					store.committed.AccountingEpoch = "new-epoch"
 				case "sequence-gap":
-					store.committed.AccountingSequence++
+					c.sequence++
 				}
 				c.step(context.Background())
 				if kind == "source-failure" || kind == "write-failure" || kind == "read-failure" || kind == "replay" {
@@ -162,7 +162,7 @@ func TestCollectorLiveCountsNewConnectionsWithoutHistoricSpike(t *testing.T) {
 		c.step(context.Background())
 		assertLive(t, c.ExportSnapshot().Users[0].Live, 1, 100, 200)
 		// A concurrent durable snapshot from another collection cannot be paired with this live data.
-		store.committed.AccountingSequence++
+		store.committed.VLESSSequence++
 		if got, err := c.View(context.Background()); err != nil || got.Users[0].Live != nil {
 			t.Fatal("mixed committed totals and live observation")
 		}

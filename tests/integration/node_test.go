@@ -24,6 +24,8 @@ func TestNode(t *testing.T) {
 			case "Postgres":
 				l.up(t, "database")
 				l.compose(t, "run", "--rm", "--no-deps", "postgres-check")
+			case "Hysteria2":
+				l.hysteria2(t)
 			case "Lifecycle":
 				l.lifecycle(t)
 			case "BackupRestore":
@@ -76,10 +78,12 @@ func (l *lab) lifecycle(t *testing.T) {
 	waitNodeConfigured(t, func() string {
 		return l.compose(t, "exec", "-T", "node", "pulse-vpn-node", "status")
 	}, true)
-	l.compose(t, "exec", "-T", "node", "sh", "-c", `kill -KILL "$(pidof mihomo)"`)
-	need(t, l.exited(t, id).State.ExitCode != 0, "core crash did not fail agent")
-	l.compose(t, "up", "-d", "--no-deps", "--no-build", "--pull", "never", "--wait", "--wait-timeout", "45", "node")
-	failed := l.run(30*time.Second, l.args("run", "--rm", "--no-deps", "-e", "PULSE_NODE_MIHOMO_BINARY=/missing", "node")...)
+	old := l.coreIdentity(t)
+	l.crashMihomo(t)
+	l.waitReplacement(t, old)
+	need(t, l.inspect(t, id).State.Status == "running", "core crash terminated managed agent")
+	waitNodeConfigured(t, func() string { return l.compose(t, "exec", "-T", "node", "pulse-vpn-node", "status") }, true)
+	failed := l.run(30*time.Second, l.args("run", "--rm", "--no-deps", "-e", "PULSE_NODE_DATABASE_URL_FILE=", "-e", "PULSE_NODE_MIHOMO_BINARY=/missing", "node")...)
 	need(t, failed.expectedFailure("core configuration validation failed"), "invalid core binary did not fail startup")
 	l.compose(t, "stop", "-t", "12", "node")
 	state := l.exited(t, id).State
@@ -197,4 +201,23 @@ func waitNodeConfigured(t *testing.T, read func() string, configured bool) {
 		}
 		time.Sleep(100 * time.Millisecond)
 	}
+}
+
+func (l *lab) crashMihomo(t *testing.T) {
+	t.Helper()
+	l.compose(t, "exec", "-T", "node", "sh", "-c", `kill -KILL "$(pidof mihomo)"`)
+}
+
+func (l *lab) waitReplacement(t *testing.T, old string) {
+	t.Helper()
+	deadline := time.Now().Add(30 * time.Second)
+	for time.Now().Before(deadline) {
+		result := l.run(10*time.Second, l.args("exec", "-T", "node", "pidof", "mihomo")...)
+		if result.err == nil && strings.TrimSpace(result.stdout) != "" && strings.TrimSpace(result.stdout) != strings.Fields(old)[0] {
+			l.compose(t, "up", "-d", "--no-deps", "--no-build", "--pull", "never", "--wait", "--wait-timeout", "30", "node")
+			return
+		}
+		time.Sleep(100 * time.Millisecond)
+	}
+	t.Fatal("Mihomo did not recover")
 }

@@ -166,7 +166,7 @@ func TestTrafficActivityRestorePreviousSchema(t *testing.T) {
 	}
 	assertTraffic(t, target, 100, 200, 1, 0) // restore starts a new accounting baseline
 	assertActivity(t, target, "")
-	for _, version := range []int{5, 10} {
+	for _, version := range []int{5, 11} {
 		backup.SchemaVersion = version
 		if _, err = target.RestoreBackup(ctx, backup, nil); err == nil {
 			t.Fatalf("unsupported backup schema %d accepted", version)

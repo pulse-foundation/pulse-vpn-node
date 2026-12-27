@@ -56,8 +56,9 @@ services:
     security_opt: ["no-new-privileges:true"]
     tmpfs:
       - /run/pulse-node:rw,noexec,nosuid,size=16m,mode=0700,uid=10001,gid=10001
-    mem_limit: 128m
-    pids_limit: 64
+    # For HY2 add the explicit UDP mapping and provision 256m / 128 PIDs.
+    mem_limit: ${PULSE_NODE_MEMORY_LIMIT:-128m}
+    pids_limit: ${PULSE_NODE_PIDS_LIMIT:-64}
     stop_grace_period: 15s
     restart: unless-stopped
     healthcheck:

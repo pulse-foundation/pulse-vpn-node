@@ -23,6 +23,7 @@ type View struct {
 // baseline for durable totals; failed or ambiguous commits never advance an
 // in-memory byte total. Ephemeral rates use only confirmed observations.
 type Collector struct {
+	online      func() Hysteria2Online
 	source      Source
 	store       Store
 	generation  string
@@ -43,6 +44,10 @@ func NewCollector(source Source, store Store) (*Collector, error) {
 		return nil, errors.New("cannot initialize traffic generation")
 	}
 	return &Collector{source: source, store: store, generation: hex.EncodeToString(nonce[:]), state: "starting"}, nil
+}
+
+func (c *Collector) WithHysteria2(online func() Hysteria2Online) {
+	c.online = online
 }
 
 func (c *Collector) Run(ctx context.Context) {
@@ -94,9 +99,16 @@ func (c *Collector) ExportSnapshot() *View {
 	copy := *c.exported
 	copy.Totals = cloneTotals(copy.Totals)
 	copy.Stale = observationStale(copy.ObservedAt)
-	if copy.Stale {
+	if source, ok := c.source.(interface{ TrafficGeneration() string }); ok && (source.TrafficGeneration() != copy.VLESSGeneration) {
+		copy.State = "degraded"
+		copy.Error = "traffic collection unavailable"
+	}
+	if copy.Stale || copy.State == "degraded" {
 		for i := range copy.Users {
 			copy.Users[i].Live = nil
+			if copy.Stale && !copy.Hysteria2Disabled {
+				copy.Users[i].Hysteria2 = nil
+			}
 		}
 	}
 
@@ -106,6 +118,20 @@ func (c *Collector) ExportSnapshot() *View {
 func (c *Collector) collect(ctx context.Context) error {
 	ctx, cancel := context.WithTimeout(ctx, 8*time.Second)
 	defer cancel()
+	if source, ok := c.source.(interface{ TrafficGeneration() string }); ok {
+		generation := source.TrafficGeneration()
+		if generation == "" {
+			return errors.New("traffic source unavailable")
+		}
+		if c.generation != generation {
+			c.mu.Lock()
+			c.previous = nil
+			c.live = nil
+			c.mu.Unlock()
+			c.generation = generation
+			c.initialized = false
+		}
+	}
 	if !c.initialized {
 		sequence, err := c.store.StartTraffic(ctx, c.generation)
 		if err != nil {
@@ -119,6 +145,9 @@ func (c *Collector) collect(ctx context.Context) error {
 	cancelRead()
 	if err != nil {
 		return err
+	}
+	if source, ok := c.source.(interface{ TrafficGeneration() string }); ok && source.TrafficGeneration() != c.generation {
+		return errors.New("traffic source changed during collection")
 	}
 	if c.sequence == math.MaxInt64 || len(connections) > MaxConnections {
 		return errors.New("traffic observation limit exceeded")
@@ -151,10 +180,23 @@ func (c *Collector) View(ctx context.Context) (View, error) {
 	}
 	c.mu.RLock()
 	state := c.state
+	if source, ok := c.source.(interface{ TrafficGeneration() string }); ok && (source.TrafficGeneration() != totals.VLESSGeneration) {
+		state = "degraded"
+	}
 	totals = cloneTotals(totals)
+	var online Hysteria2Online
+	if c.online != nil {
+		online = c.online()
+	}
+	hyFresh := online.Disabled && totals.Hysteria2Disabled || online.Generation != "" && online.Generation == totals.Hysteria2Generation && online.Sequence == totals.Hysteria2Sequence && !observationStale(totals.Hysteria2ObservedAt)
 	for i := range totals.Users {
 		totals.Users[i].Live = nil
-		if live := c.live; live != nil && state != "degraded" && !observationStale(&live.observedAt) && live.epoch == totals.AccountingEpoch && live.sequence == totals.AccountingSequence {
+		if !hyFresh {
+			totals.Users[i].Hysteria2 = nil
+		} else if hy := totals.Users[i].Hysteria2; hy != nil {
+			hy.OnlineSessions = online.Sessions[totals.Users[i].Name]
+		}
+		if live := c.live; live != nil && state != "degraded" && !observationStale(&live.observedAt) && live.epoch == totals.AccountingEpoch && live.generation == totals.VLESSGeneration && live.sequence == totals.VLESSSequence {
 			user, ok := live.users[totals.Users[i].Name]
 			if ok {
 				totals.Users[i].Live = cloneLive(&user)

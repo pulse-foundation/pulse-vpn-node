@@ -55,6 +55,7 @@ func (l *lab) live(t *testing.T, name string) {
 	progress := time.NewTimer(100 * time.Second)
 	defer progress.Stop()
 	outage, recovered := false, false
+	var crashed string
 	for {
 		select {
 		case <-ctx.Done():
@@ -66,7 +67,11 @@ func (l *lab) live(t *testing.T, name string) {
 				err := cmd.Wait()
 				waited = true
 				need(t, err == nil, "live probe failed (diagnostics withheld)")
-				need(t, outage && recovered, "probe did not exercise database outage and recovery")
+				if name == "hy-mihomo-crash" {
+					need(t, crashed != "", "probe did not kill Mihomo")
+				} else {
+					need(t, outage && recovered, "probe did not exercise database outage and recovery")
+				}
 				return
 			}
 			if !progress.Stop() {
@@ -77,6 +82,14 @@ func (l *lab) live(t *testing.T, name string) {
 			}
 			progress.Reset(100 * time.Second)
 			switch line {
+			case "READY: mihomo crash":
+				need(t, name == "hy-mihomo-crash" && crashed == "", "unexpected crash request")
+				crashed = l.coreIdentity(t)
+				l.crashMihomo(t)
+			case "READY: mihomo recovery":
+				need(t, name == "hy-mihomo-crash" && crashed != "", "unexpected recovery request")
+				l.waitReplacement(t, crashed)
+				l.compose(t, "restart", "xhttp-second", "xhttp-rotated")
 			case "READY: database outage":
 				need(t, !outage && !recovered, "duplicate/out-of-order outage request")
 				l.compose(t, "stop", "database")
@@ -87,7 +100,7 @@ func (l *lab) live(t *testing.T, name string) {
 				recovered = true
 			default:
 				if strings.HasPrefix(line, "FAIL: ") {
-					if name == "transport-live" {
+					if name == "transport-live" || strings.HasPrefix(name, "hy-") {
 						t.Fatal(line)
 					}
 					t.Fatal("live probe assertion failed (diagnostics withheld)")

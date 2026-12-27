@@ -16,12 +16,12 @@ Its upstream license and notices remain applicable; see its
 The Go toolchain and standard library retain their [Go license](https://go.dev/LICENSE).
 Alpine packages retain their respective licenses. The agent is GPLv3; see `LICENSE` in this directory.
 
-The runtime Dockerfile pins BusyBox 1.38.0-r13 and OpenSSL 3.5.10-r0 from Alpine's signed 3.25
-repository. Trivy 0.77.0 detected CVE-2026-124747 in the base image's BusyBox 1.38.0-r9,
-including busybox-binsh and ssl_client. Alpine fixed it in 1.38.0-r12. The stable repository may
-retire older APK revisions. Update the package pins together when needed, or remove them once a
-refreshed base image includes the fixes. Run the OS package gate after either change. Before
-switching to a newer Alpine series, verify that Trivy's database detects known findings for it.
+The runtime and integration lab Dockerfiles pin BusyBox 1.38.0-r13 and OpenSSL 3.5.10-r0
+from Alpine's signed 3.25 repository. Trivy 0.77.0 detected CVE-2026-124747 in the base image's
+BusyBox 1.38.0-r9, including busybox-binsh and ssl_client. Alpine fixed it in 1.38.0-r12.
+The stable repository may retire older APK revisions. Update the package pins together when needed,
+or remove them once a refreshed base image includes the fixes. Run the OS package gate after either change.
+Before switching to a newer Alpine series, verify that Trivy's database detects known findings for it.
 
 This is a local development image, not a published release. Before distribution, package the required
 license notices and corresponding-source materials for the exact shipped dependencies and build.

@@ -32,12 +32,13 @@ type Process struct {
 	binary            string
 	controllerAddress string
 	stateMu           sync.RWMutex
-	uncertain         bool
+	uncertain         bool // The full configuration, including users, needs verification.
 	startupVLESS      *node.VLESS
 	// The operation gate owns these fields. A new activation never reuses a
 	// listener name while an old HTTP/2 parent can still submit streams.
-	listenerName string
-	epoch        uint64
+	activationUncertain bool // A replacement may have changed the serving listener.
+	listenerName        string
+	epoch               uint64
 	// A confirmed withdrawal retires all earlier listener names, even if
 	// the next bind fails. Keep this boundary for late-visible trackers.
 	retiredThrough uint64

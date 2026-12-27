@@ -26,9 +26,17 @@ type trackedConnection struct {
 	Download json.RawMessage `json:"download"`
 	Start    json.RawMessage `json:"start"`
 	Metadata *struct {
-		InboundName string  `json:"inboundName"`
+		Type        string  `json:"type"`
+		InboundName *string `json:"inboundName"`
 		InboundUser *string `json:"inboundUser"`
 	} `json:"metadata"`
+}
+
+// REALITY opens internal connections without a listener or a user. Missing
+// metadata is not evidence that a tracker is internal.
+func (conn trackedConnection) internal() bool {
+	return conn.Metadata.Type == "Inner" && conn.Metadata.InboundName != nil &&
+		*conn.Metadata.InboundName == "" && *conn.Metadata.InboundUser == ""
 }
 
 func (c *Controller) SweepRevoked(ctx context.Context, names []string) (int, error) {
@@ -55,7 +63,13 @@ func (c *Controller) sweep(ctx context.Context, names []string, retiredThrough u
 	retired := make(map[string]bool)
 	if retiredThrough != 0 {
 		for _, conn := range connections {
-			name := conn.Metadata.InboundName
+			if conn.internal() {
+				continue
+			}
+			if conn.Metadata.InboundName == nil {
+				return 0, errors.New("unverified inbound listener identity")
+			}
+			name := *conn.Metadata.InboundName
 			epoch, err := strconv.ParseUint(strings.TrimPrefix(name, listenerPrefix), 10, 64)
 			if err != nil || !listenerPattern.MatchString(name) {
 				return 0, errors.New("unverified inbound listener identity")

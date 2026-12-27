@@ -381,14 +381,15 @@ func TestActivationNameChangesWithTransport(t *testing.T) {
 	p := &Process{listenerName: listenerPrefix + "1", epoch: 1}
 	before := &node.VLESS{Transport: node.ConnectionTransport{Type: "xhttp", Mode: "auto", Path: "/test/"}}
 	after := copyVLESS(before)
-	if p.activationName(after, before, false) != p.listenerName {
+	if p.activationName(after, before) != p.listenerName {
 		t.Fatal("changed activation during a user edit")
 	}
 	after.Transport.Path = "/next/"
-	if p.activationName(after, before, false) == p.listenerName {
+	if p.activationName(after, before) == p.listenerName {
 		t.Fatal("reused old path activation")
 	}
-	if p.activationName(before, before, true) == p.listenerName {
+	p.activationUncertain = true
+	if p.activationName(before, before) == p.listenerName {
 		t.Fatal("reused uncertain activation")
 	}
 }
@@ -447,6 +448,79 @@ func TestSweepRetiredActivationOnly(t *testing.T) {
 		} else if err == nil || n != 0 || deleted.Load() != 0 {
 			t.Fatal("unverified inbound metadata accepted")
 		}
+	}
+}
+
+func TestSweepRetiredWithRealityTrackers(t *testing.T) {
+	for _, tracker := range []string{
+		`{"type":"Inner","inboundName":"","inboundUser":""}`,
+		`{"type":"VLESS","inboundName":"","inboundUser":""}`,
+		`{"type":"Inner","inboundUser":""}`,
+		`{"type":"Inner","inboundName":"","inboundUser":"alice"}`,
+		`{"type":"Inner","inboundName":"","inboundUser":null}`,
+	} {
+		t.Run(tracker, func(t *testing.T) {
+			var deleted []string
+			srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				if r.Method == http.MethodDelete {
+					deleted = append(deleted, r.URL.Path)
+					w.WriteHeader(204)
+					return
+				}
+				fmt.Fprintf(w, `{"connections":[
+					{"id":"revoked","metadata":{"type":"VLESS","inboundName":"pulse-vless-2","inboundUser":"bob"}},
+					{"id":"old","metadata":{"type":"VLESS","inboundName":"pulse-vless-1","inboundUser":"alice"}},
+					{"id":"current","metadata":{"type":"VLESS","inboundName":"pulse-vless-2","inboundUser":"alice"}},
+					{"id":"internal","metadata":%s}]}`, tracker)
+			}))
+			t.Cleanup(srv.Close)
+			n, err := NewController(srv.URL, "").sweep(t.Context(), []string{"bob"}, 1)
+			if tracker == `{"type":"Inner","inboundName":"","inboundUser":""}` {
+				if err != nil || n != 2 || strings.Join(deleted, ",") != "/connections/revoked,/connections/old" {
+					t.Fatal("mixed snapshot did not close exactly the revoked and retired sessions")
+				}
+			} else if err == nil || n != 0 || len(deleted) != 0 {
+				t.Fatal("incomplete tracker bypassed snapshot validation")
+			}
+		})
+	}
+}
+
+func TestRetryUserReloadPreservesLiveActivation(t *testing.T) {
+	if runtime.GOOS != "linux" {
+		t.Skip("listener ownership requires Linux procfs")
+	}
+	var applies, deletes atomic.Int32
+	p, vpn, _ := liveProcess(t, func(w http.ResponseWriter, r *http.Request) {
+		switch r.Method {
+		case http.MethodPut:
+			var body struct{ Payload string }
+			if json.NewDecoder(r.Body).Decode(&body) != nil ||
+				!strings.Contains(body.Payload, `"name":"pulse-vless-1"`) ||
+				!strings.Contains(body.Payload, `"bob"`) {
+				t.Error("user reload withdrew or replaced the listener")
+			}
+			if applies.Add(1) == 1 {
+				w.WriteHeader(500)
+				return
+			}
+			w.WriteHeader(204)
+		case http.MethodGet:
+			w.Write([]byte(`{"connections":[{"id":"alice","metadata":{"type":"VLESS","inboundName":"pulse-vless-1","inboundUser":"alice"}}]}`))
+		case http.MethodDelete:
+			deletes.Add(1)
+			w.WriteHeader(204)
+		}
+	})
+	users := append(vpn.Users, node.User{Name: "bob", UUID: "f47ac10b-58cc-4372-a567-0e02b2c3d480"})
+	if err := p.ApplyUsers(t.Context(), users); err == nil || p.VerifiedConnection() != nil {
+		t.Fatal("ambiguous reload counted as verified")
+	}
+	if err := p.ApplyUsers(t.Context(), users); err != nil || p.VerifiedConnection() == nil || applies.Load() != 2 {
+		t.Fatal("user retry did not verify the original listener", err)
+	}
+	if n, err := p.SweepRevoked(t.Context(), []string{"previous"}); err != nil || n != 0 || deletes.Load() != 0 {
+		t.Fatal("retry closed Alice's session", err)
 	}
 }
 

@@ -93,7 +93,6 @@ func (p *Process) ApplyState(ctx context.Context, candidate *node.VLESS) error {
 	candidate = copyVLESS(candidate)
 	p.stateMu.RLock()
 	previous := copyVLESS(p.startupVLESS)
-	uncertain := p.uncertain
 	p.stateMu.RUnlock()
 	if candidate != nil && candidate.Validate() != nil {
 		return errors.New("invalid live configuration")
@@ -101,21 +100,21 @@ func (p *Process) ApplyState(ctx context.Context, candidate *node.VLESS) error {
 	if previous != nil && (candidate == nil || previous.Port != candidate.Port || previous.Listen != candidate.Listen) {
 		return errors.New("cannot change the VLESS listen address")
 	}
-	return p.reload(ctx, candidate, previous, uncertain)
+	return p.reload(ctx, candidate, previous)
 }
 
-func (p *Process) activationName(candidate, previous *node.VLESS, uncertain bool) string {
+func (p *Process) activationName(candidate, previous *node.VLESS) string {
 	if candidate == nil {
 		return ""
 	}
-	if !uncertain && previous != nil && previous.EffectiveTransport() == candidate.EffectiveTransport() {
+	if !p.activationUncertain && previous != nil && previous.EffectiveTransport() == candidate.EffectiveTransport() {
 		return p.listenerName
 	}
 	p.epoch++
 	return listenerPrefix + strconv.FormatUint(p.epoch, 10)
 }
 
-func (p *Process) reload(ctx context.Context, candidate, previous *node.VLESS, uncertain bool) error {
+func (p *Process) reload(ctx context.Context, candidate, previous *node.VLESS) error {
 	var before string
 	if candidate != nil {
 		var err error
@@ -124,20 +123,20 @@ func (p *Process) reload(ctx context.Context, candidate, previous *node.VLESS, u
 			return err
 		}
 	}
-	if before == "" && (previous != nil || uncertain) {
+	if before == "" && (previous != nil || p.activationUncertain) {
 		p.retiredThrough = p.epoch
 		// The last verified listener is gone. Even a failed preflight must not
 		// publish it again as active.
 		p.stateMu.Lock()
 		p.uncertain = true
 		p.stateMu.Unlock()
-		uncertain = true
+		p.activationUncertain = true
 	}
 	if err := preflight(candidate, p.ReservedPorts()[0], before != ""); err != nil {
 		return err
 	}
 	priorEpoch := p.epoch
-	name := p.activationName(candidate, previous, uncertain)
+	name := p.activationName(candidate, previous)
 	data, err := render(p.controllerAddress, p.controller.secret, candidate, name)
 	if err != nil {
 		return errors.New("invalid live user configuration")
@@ -167,7 +166,8 @@ func (p *Process) reload(ctx context.Context, candidate, previous *node.VLESS, u
 	// Mihomo binds new inbound names before removing retired ones. A
 	// same-port replacement must withdraw the old listener first, after
 	// candidate validation. Keep both calls inside the same writer operation.
-	if before != "" && name != p.listenerName {
+	p.activationUncertain = name != p.listenerName
+	if before != "" && p.activationUncertain {
 		if err := p.withdrawListener(ctx, candidate.Port); err != nil {
 			return err
 		}
@@ -188,6 +188,7 @@ func (p *Process) reload(ctx context.Context, candidate, previous *node.VLESS, u
 	p.stateMu.Lock()
 	p.startupVLESS = copyVLESS(candidate)
 	p.listenerName = name
+	p.activationUncertain = false
 	p.uncertain = false
 	p.stateMu.Unlock()
 	return nil

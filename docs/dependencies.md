@@ -5,19 +5,20 @@ No core code is embedded or copied into the agent module. Dockerfile pins all in
 
 | Component | Version / source |
 | --- | --- |
-| Go toolchain | 1.27.4, from the pinned `golang:1.27-bookworm` image |
-| Mihomo | [v1.19.34 source](https://github.com/MetaCubeX/mihomo/tree/v1.19.34), binary from the pinned `metacubex/mihomo:v1.19.34` image |
-| Runtime base | Pinned `alpine:3.24` image |
+| Go toolchain | 1.27.5, from the pinned `golang:1.27-bookworm` image |
+| Mihomo | [v1.19.35 source](https://github.com/MetaCubeX/mihomo/tree/v1.19.35), binary from the pinned `metacubex/mihomo:v1.19.35` image |
+| Runtime base | Pinned `alpine:3.25` image (3.25.1) |
 
 Mihomo's source archive for this version is available at
-[v1.19.34 archive](https://github.com/MetaCubeX/mihomo/archive/refs/tags/v1.19.34.tar.gz).
+[v1.19.35 archive](https://github.com/MetaCubeX/mihomo/archive/refs/tags/v1.19.35.tar.gz).
 Its upstream license and notices remain applicable; see its
-[LICENSE](https://github.com/MetaCubeX/mihomo/blob/v1.19.34/LICENSE).
+[LICENSE](https://github.com/MetaCubeX/mihomo/blob/v1.19.35/LICENSE).
 The Go toolchain and standard library retain their [Go license](https://go.dev/LICENSE).
 Alpine packages retain their respective licenses. The agent is GPLv3; see `LICENSE` in this directory.
 
-The runtime Dockerfile pins patched BusyBox and OpenSSL packages from Alpine's signed 3.24
-repository. These fixes were published after the pinned base image. The stable repository may
+The runtime Dockerfile pins BusyBox 1.38.0-r13 and OpenSSL 3.5.10-r0 from Alpine's signed 3.25
+repository. Trivy 0.77.0 detected CVE-2026-124747 in the base image's BusyBox 1.38.0-r9,
+including busybox-binsh and ssl_client. Alpine fixed it in 1.38.0-r12. The stable repository may
 retire older APK revisions. Update the package pins together when needed, or remove them once a
 refreshed base image includes the fixes. Run the OS package gate after either change. Before
 switching to a newer Alpine series, verify that Trivy's database detects known findings for it.
@@ -29,12 +30,12 @@ together. CI selects Go from `go.mod`; both Docker builders check their actual G
 that same directive before building. Update the module and both image pins together. A successful
 idle startup is not evidence of VLESS/REALITY compatibility.
 
-The local VLESS/REALITY acceptance test uses v1.19.34 for both server and client, raw TCP + Vision,
+The local VLESS/REALITY acceptance test uses v1.19.35 for both server and client, raw TCP + Vision,
 and XUDP. It verifies HTTP/HTTPS payload integrity, UDP echo, invalid credentials, occupied-port
 rejection and no direct fallback after node shutdown. See [test instructions](local-reality.md).
 This evidence does not cover production routing, filtering, mobile app builds or core upgrades.
 
-User management uses pgx v5.13.0 (MIT, github.com/jackc/pgx) with exact transitive versions/checksums
+User management uses pgx v5.14.1 (MIT, github.com/jackc/pgx) with exact transitive versions/checksums
 in go.mod/go.sum. Local Compose pins PostgreSQL 17 Alpine by image digest. PostgreSQL is a separate
 service, not embedded in the agent image. See [live user tests](live-users.md).
 

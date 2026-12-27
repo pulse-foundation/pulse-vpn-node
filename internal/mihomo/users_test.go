@@ -73,7 +73,7 @@ func liveProcess(t *testing.T, handler http.HandlerFunc) (*Process, *node.VLESS,
 	t.Setenv("LIVE_LISTEN", address)
 	t.Setenv("LIVE_REJECT_FILE", reject)
 	binary := fakeCore(t, "exec \"$LIVE_TEST_BINARY\" -test.run='^TestLiveCoreHelper$' -- \"$@\"\n")
-	p, err := Start(context.Background(), Options{Binary: binary, Directory: t.TempDir(), ControllerAddress: strings.TrimPrefix(srv.URL, "http://"), VLESS: vpn})
+	p, err := Start(context.Background(), Options{Binary: binary, Directory: t.TempDir(), ControllerAddress: strings.TrimPrefix(srv.URL, "http://"), TCP: vpn.TCP()})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -379,12 +379,12 @@ func TestApplyUsersRejectsInvalidUsersBeforeReload(t *testing.T) {
 
 func TestActivationNameChangesWithTransport(t *testing.T) {
 	p := &Process{listenerName: listenerPrefix + "1", epoch: 1}
-	before := &node.VLESS{Transport: node.ConnectionTransport{Type: "xhttp", Mode: "auto", Path: "/test/"}}
-	after := copyVLESS(before)
+	before := (&node.VLESS{Transport: node.ConnectionTransport{Type: "xhttp", Mode: "auto", Path: "/test/"}}).TCP()
+	after := copyTCP(before)
 	if p.activationName(after, before) != p.listenerName {
 		t.Fatal("changed activation during a user edit")
 	}
-	after.Transport.Path = "/next/"
+	after.VLESS.Transport.Path = "/next/"
 	if p.activationName(after, before) == p.listenerName {
 		t.Fatal("reused old path activation")
 	}
@@ -406,8 +406,8 @@ func TestSamePortReloadRequiresReplacement(t *testing.T) {
 		}
 		w.WriteHeader(204)
 	})
-	next := copyVLESS(vpn)
-	next.Transport = node.ConnectionTransport{Type: "xhttp", Mode: "auto", Path: "/test/"}
+	next := copyTCP(vpn.TCP())
+	next.VLESS.Transport = node.ConnectionTransport{Type: "xhttp", Mode: "auto", Path: "/test/"}
 	if err := os.WriteFile(reject, []byte("reject"), 0600); err != nil {
 		t.Fatal(err)
 	}
@@ -426,7 +426,7 @@ func TestSamePortReloadRequiresReplacement(t *testing.T) {
 }
 
 func TestSweepRetiredActivationOnly(t *testing.T) {
-	for _, name := range []string{"pulse-vless-1", "unknown", ""} {
+	for _, name := range []string{"pulse-tcp-1", "unknown", ""} {
 		var deleted atomic.Int32
 		srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 			if r.Method == http.MethodDelete {
@@ -437,9 +437,9 @@ func TestSweepRetiredActivationOnly(t *testing.T) {
 				w.WriteHeader(204)
 				return
 			}
-			fmt.Fprintf(w, `{"connections":[{"id":"one","metadata":{"inboundUser":"alice","inboundName":"pulse-vless-2"}},{"id":"two","metadata":{"inboundUser":"alice","inboundName":%q}}]}`, name)
+			fmt.Fprintf(w, `{"connections":[{"id":"one","metadata":{"inboundUser":"alice","inboundName":"pulse-tcp-2"}},{"id":"two","metadata":{"inboundUser":"alice","inboundName":%q}}]}`, name)
 		}))
-		n, err := NewController(srv.URL, "").sweep(context.Background(), nil, 1)
+		n, err := NewController(srv.URL, "").sweep(context.Background(), nil, 1, nil)
 		srv.Close()
 		if name == listenerPrefix+"1" {
 			if err != nil || n != 1 || deleted.Load() != 1 {
@@ -468,13 +468,13 @@ func TestSweepRetiredWithRealityTrackers(t *testing.T) {
 					return
 				}
 				fmt.Fprintf(w, `{"connections":[
-					{"id":"revoked","metadata":{"type":"VLESS","inboundName":"pulse-vless-2","inboundUser":"bob"}},
-					{"id":"old","metadata":{"type":"VLESS","inboundName":"pulse-vless-1","inboundUser":"alice"}},
-					{"id":"current","metadata":{"type":"VLESS","inboundName":"pulse-vless-2","inboundUser":"alice"}},
+					{"id":"revoked","metadata":{"type":"VLESS","inboundName":"pulse-tcp-2","inboundUser":"bob"}},
+					{"id":"old","metadata":{"type":"VLESS","inboundName":"pulse-tcp-1","inboundUser":"alice"}},
+					{"id":"current","metadata":{"type":"VLESS","inboundName":"pulse-tcp-2","inboundUser":"alice"}},
 					{"id":"internal","metadata":%s}]}`, tracker)
 			}))
 			t.Cleanup(srv.Close)
-			n, err := NewController(srv.URL, "").sweep(t.Context(), []string{"bob"}, 1)
+			n, err := NewController(srv.URL, "").sweep(t.Context(), []string{"bob"}, 1, nil)
 			if tracker == `{"type":"Inner","inboundName":"","inboundUser":""}` {
 				if err != nil || n != 2 || strings.Join(deleted, ",") != "/connections/revoked,/connections/old" {
 					t.Fatal("mixed snapshot did not close exactly the revoked and retired sessions")
@@ -496,7 +496,7 @@ func TestRetryUserReloadPreservesLiveActivation(t *testing.T) {
 		case http.MethodPut:
 			var body struct{ Payload string }
 			if json.NewDecoder(r.Body).Decode(&body) != nil ||
-				!strings.Contains(body.Payload, `"name":"pulse-vless-1"`) ||
+				!strings.Contains(body.Payload, `"name":"pulse-tcp-1"`) ||
 				!strings.Contains(body.Payload, `"bob"`) {
 				t.Error("user reload withdrew or replaced the listener")
 			}
@@ -506,7 +506,7 @@ func TestRetryUserReloadPreservesLiveActivation(t *testing.T) {
 			}
 			w.WriteHeader(204)
 		case http.MethodGet:
-			w.Write([]byte(`{"connections":[{"id":"alice","metadata":{"type":"VLESS","inboundName":"pulse-vless-1","inboundUser":"alice"}}]}`))
+			w.Write([]byte(`{"connections":[{"id":"alice","metadata":{"type":"VLESS","inboundName":"pulse-tcp-1","inboundUser":"alice"}}]}`))
 		case http.MethodDelete:
 			deletes.Add(1)
 			w.WriteHeader(204)
@@ -532,7 +532,7 @@ func TestApplyStateOccupiedPortPreservesVerifiedRuntime(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer occupied.Close()
-	candidate := copyVLESS(vpn)
+	candidate := copyTCP(vpn.TCP())
 	candidate.Port = occupied.Addr().(*net.TCPAddr).Port
 	before, err := os.ReadFile(p.configPath)
 	if err != nil {
@@ -600,10 +600,10 @@ func TestTransportCleanupIndependentOfListenerApply(t *testing.T) {
 					}
 					sessions := []map[string]any{}
 					for i := deleted.Load(); i < 129; i++ {
-						sessions = append(sessions, map[string]any{"id": fmt.Sprintf("old-%d", i), "metadata": map[string]string{"inboundName": "pulse-vless-1", "inboundUser": "alice"}})
+						sessions = append(sessions, map[string]any{"id": fmt.Sprintf("old-%d", i), "metadata": map[string]string{"inboundName": "pulse-tcp-1", "inboundUser": "alice"}})
 					}
 					if !failBind {
-						sessions = append(sessions, map[string]any{"id": "new", "metadata": map[string]string{"inboundName": "pulse-vless-2", "inboundUser": "alice"}})
+						sessions = append(sessions, map[string]any{"id": "new", "metadata": map[string]string{"inboundName": "pulse-tcp-2", "inboundUser": "alice"}})
 					}
 					json.NewEncoder(w).Encode(map[string]any{"connections": sessions})
 				}
@@ -614,11 +614,11 @@ func TestTransportCleanupIndependentOfListenerApply(t *testing.T) {
 				cmd:        &exec.Cmd{Process: &os.Process{Pid: os.Getpid()}},
 				controller: NewController(srv.URL, "test"), controllerAddress: strings.TrimPrefix(srv.URL, "http://"),
 				binary: fakeCore(t, "exit 0"), configPath: filepath.Join(t.TempDir(), "config.json"),
-				startupVLESS: vpn, listenerName: listenerPrefix + "1", epoch: 1, operations: make(chan struct{}, 1), lifetime: t.Context(),
+				startupTCP: vpn.TCP(), listenerName: listenerPrefix + "1", epoch: 1, operations: make(chan struct{}, 1), lifetime: t.Context(),
 			}
 			p.operations <- struct{}{}
-			next := copyVLESS(vpn)
-			next.Transport = node.ConnectionTransport{Type: "xhttp", Mode: "auto", Path: "/test/"}
+			next := copyTCP(vpn.TCP())
+			next.VLESS.Transport = node.ConnectionTransport{Type: "xhttp", Mode: "auto", Path: "/test/"}
 			if err = p.ApplyState(t.Context(), next); (err != nil) != failBind || (p.VerifiedConnection() == nil) != failBind || deleted.Load() != 0 {
 				t.Fatal("listener application depended on cleanup or published an unverified bind")
 			}

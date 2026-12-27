@@ -10,7 +10,7 @@ type Core interface {
 	// and return a nil runtime. On success the caller owns Runtime.Stop.
 	// Settings are borrowed for this call; implementations must not mutate them
 	// or retain mutable references after returning.
-	Start(ctx context.Context, settings *VLESS) (Runtime, error)
+	Start(ctx context.Context, settings *TCP) (Runtime, error)
 }
 
 // Runtime is one owned core instance. Adapter-specific controller protocols,

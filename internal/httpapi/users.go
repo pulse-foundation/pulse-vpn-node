@@ -69,6 +69,7 @@ func userRoutes(mux *http.ServeMux, manager *node.UserManager) {
 		}
 		body := struct {
 			AccessPolicy      json.RawMessage `json:"accessPolicy"`
+			AnyTLSPassword    json.RawMessage `json:"anytlsPassword"`
 			Hysteria2Password json.RawMessage `json:"hysteria2Password"`
 			UUID              string          `json:"uuid"`
 			Enabled           *bool           `json:"enabled"`
@@ -93,12 +94,17 @@ func userRoutes(mux *http.ServeMux, manager *node.UserManager) {
 			userError(w, err)
 			return
 		}
-		password, err := decodeHysteria2Password(body.Hysteria2Password)
+		anytls, err := decodePassword(body.AnyTLSPassword)
 		if err != nil {
 			userError(w, err)
 			return
 		}
-		operation, err := manager.Change(ctx, node.UserChange{AccessPolicy: policy, Hysteria2Password: password, Key: r.Header.Get("Idempotency-Key"), Name: r.PathValue("name"), UUID: body.UUID, Enabled: *body.Enabled, ExpectedRevision: *body.ExpectedRevision})
+		password, err := decodePassword(body.Hysteria2Password)
+		if err != nil {
+			userError(w, err)
+			return
+		}
+		operation, err := manager.Change(ctx, node.UserChange{AccessPolicy: policy, AnyTLSPassword: anytls, Hysteria2Password: password, Key: r.Header.Get("Idempotency-Key"), Name: r.PathValue("name"), UUID: body.UUID, Enabled: *body.Enabled, ExpectedRevision: *body.ExpectedRevision})
 		if err != nil {
 			userError(w, err)
 			return
@@ -117,6 +123,7 @@ func userRoutes(mux *http.ServeMux, manager *node.UserManager) {
 			}
 			var body struct {
 				AccessPolicy      json.RawMessage `json:"accessPolicy"`
+				AnyTLSPassword    json.RawMessage `json:"anytlsPassword"`
 				Hysteria2Password json.RawMessage `json:"hysteria2Password"`
 				ExpectedRevision  *int64          `json:"expectedRevision"`
 				UUID              *string         `json:"uuid"`
@@ -144,12 +151,17 @@ func userRoutes(mux *http.ServeMux, manager *node.UserManager) {
 				userError(w, node.ErrInvalid)
 				return
 			}
-			password, err := decodeHysteria2Password(body.Hysteria2Password)
+			anytls, err := decodePassword(body.AnyTLSPassword)
 			if err != nil {
 				userError(w, err)
 				return
 			}
-			operation, err := manager.Change(ctx, node.UserChange{AccessPolicy: policy, Hysteria2Password: password, Kind: route.kind, Key: r.Header.Get("Idempotency-Key"), Name: r.PathValue("name"), UUID: uuid, ExpectedRevision: *body.ExpectedRevision})
+			password, err := decodePassword(body.Hysteria2Password)
+			if err != nil {
+				userError(w, err)
+				return
+			}
+			operation, err := manager.Change(ctx, node.UserChange{AccessPolicy: policy, AnyTLSPassword: anytls, Hysteria2Password: password, Kind: route.kind, Key: r.Header.Get("Idempotency-Key"), Name: r.PathValue("name"), UUID: uuid, ExpectedRevision: *body.ExpectedRevision})
 			if err != nil {
 				userError(w, err)
 				return
@@ -225,7 +237,7 @@ func decodeAccessPolicy(raw json.RawMessage) (*node.AccessPolicyChange, error) {
 	return &node.AccessPolicyChange{Revision: *body.Revision, ExpiresAt: deadline, Renew: *body.Renew, Recovery: body.Recovery}, nil
 }
 
-func decodeHysteria2Password(raw json.RawMessage) (string, error) {
+func decodePassword(raw json.RawMessage) (string, error) {
 	if raw == nil {
 		return "", nil
 	}

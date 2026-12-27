@@ -37,7 +37,8 @@ func setTransport(transport node.TransportInput) error {
 		return err
 	}
 	expected := *before.Connection
-	expected.Transport, err = transport.Settings()
+	settings, err := transport.Settings()
+	expected.Transport = &settings
 	if err != nil || after.SchemaVersion != 1 || after.Revision != op.Revision || after.AppliedRevision != op.Revision ||
 		!reflect.DeepEqual(&expected, after.Connection) || !reflect.DeepEqual(after.Connection, after.DesiredConnection) {
 		return errors.New("change altered connection identity, transport or revision")

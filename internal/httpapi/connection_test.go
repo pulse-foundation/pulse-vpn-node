@@ -10,6 +10,7 @@ import (
 	"strings"
 	"testing"
 	"testing/synctest"
+	"time"
 
 	"github.com/pulse-foundation/pulse-vpn-node/internal/node"
 )
@@ -127,7 +128,7 @@ type managedAPIRuntime struct{}
 
 func (*managedAPIRuntime) ApplyUsers(context.Context, []node.User) error       { return nil }
 func (*managedAPIRuntime) SweepRevoked(context.Context, []string) (int, error) { return 0, nil }
-func (*managedAPIRuntime) ApplyState(context.Context, *node.VLESS) error       { return nil }
+func (*managedAPIRuntime) ApplyState(context.Context, *node.TCP) error         { return nil }
 func (*managedAPIRuntime) ReservedPorts() []int                                { return []int{19090} }
 
 func (s *managedAPIStore) ChangeTransport(_ context.Context, c node.TransportChange, _ func(int) error) (node.Operation, error) {
@@ -141,7 +142,7 @@ func TestTransportAPI(t *testing.T) {
 	store := &managedAPIStore{}
 	settings := connectionSettings()
 	settings.Transport = node.ConnectionTransport{Type: "xhttp", Mode: "auto", Path: "/test/"}
-	store.snapshot = node.UserSnapshot{Revision: 3, Managed: true, Connection: settings}
+	store.snapshot = node.UserSnapshot{Revision: 3, Managed: true, Connection: settings.TCP()}
 	manager := node.NewUserManager(store, &managedAPIRuntime{})
 	handler := NewWithServices("token", false, func(context.Context) (string, error) { return "", node.ErrUnavailable }, Services{Users: manager})
 	request := func(method, path, body, key string) *httptest.ResponseRecorder {
@@ -164,7 +165,7 @@ func TestTransportAPI(t *testing.T) {
 	}
 	response := request("GET", "connection", "", "")
 	var view node.ConnectionView
-	if response.Code != 200 || json.Unmarshal(response.Body.Bytes(), &view) != nil || view.Connection != nil || view.Revision != 3 || view.AppliedRevision != 0 || view.DesiredConnection.Transport != settings.Transport {
+	if response.Code != 200 || json.Unmarshal(response.Body.Bytes(), &view) != nil || view.Connection != nil || view.Revision != 3 || view.AppliedRevision != 0 || *view.DesiredConnection.Transport != settings.Transport {
 		t.Fatal("missing pending transport")
 	}
 	for _, secret := range []string{"privateKey", "destination", "uuid", settings.Reality.PrivateKey} {
@@ -256,4 +257,55 @@ func TestDatabaseOutageDoesNotFalsifyHealthyCoreReadiness(t *testing.T) {
 		cancel()
 		synctest.Wait()
 	})
+}
+
+func (s *managedAPIStore) ChangeTCP(_ context.Context, c node.TCPChange, validatePort func(int) error) (node.Operation, error) {
+	if err := validatePort(c.ListenPort); err != nil {
+		return node.Operation{}, err
+	}
+	return node.Operation{Revision: 2, State: "queued"}, nil
+}
+
+func TestTCPChoiceAPI(t *testing.T) {
+	ca, err := node.NewIPTLS("192.0.2.1", time.Now())
+	if err != nil {
+		t.Fatal(err)
+	}
+	store := &managedAPIStore{snapshot: node.UserSnapshot{Managed: true, Revision: 1, Connection: &node.TCP{Listen: "0.0.0.0", Port: 8443, AnyTLS: ca}}}
+	manager := node.NewUserManager(store, &managedAPIRuntime{})
+	handler := NewWithServices("token", false, func(context.Context) (string, error) { return "version", nil }, Services{Users: manager})
+	request := func(method, path, body string) *httptest.ResponseRecorder {
+		req := httptest.NewRequest(method, "/api/v1/"+path, strings.NewReader(body))
+		req.Header.Set("Authorization", "Bearer token")
+		req.Header.Set("Idempotency-Key", "change")
+		out := httptest.NewRecorder()
+		handler.ServeHTTP(out, req)
+		return out
+	}
+	status := request("GET", "status", "")
+	var value Status
+	if status.Code != 200 || json.Unmarshal(status.Body.Bytes(), &value) != nil || value.Capabilities.TCPProtocolVersion != 1 || !slices.Equal(value.Capabilities.TCPProtocols, []string{"vless", "anytls"}) {
+		t.Fatal("missing TCP capability")
+	}
+	response := request("GET", "connection", "")
+	var view node.ConnectionView
+	if response.Code != 200 || json.Unmarshal(response.Body.Bytes(), &view) != nil || view.DesiredConnection == nil || view.DesiredConnection.TLS == nil || view.DesiredConnection.TLS.CACertificate != ca.CACertificate || strings.Contains(response.Body.String(), "PRIVATE KEY") || strings.Contains(response.Body.String(), "reality") || strings.Contains(response.Body.String(), "transport") {
+		t.Fatal("invalid public AnyTLS descriptor")
+	}
+	for _, tc := range []struct {
+		body string
+		code int
+	}{
+		{`{"expectedRevision":1,"protocol":"anytls","listenPort":8443,"ip":"192.0.2.1"}`, 202},
+		{`{"expectedRevision":1,"protocol":"vless","listenPort":8443,"transport":{"type":"raw"}}`, 202},
+		{`{"expectedRevision":1,"protocol":"anytls","listenPort":8443,"ip":"192.0.2.1","transport":{"type":"raw"}}`, 400},
+		{`{"expectedRevision":1,"protocol":"anytls","listenPort":8443,"ip":"192.0.2.1","reality":null}`, 400},
+		{`{"expectedRevision":1,"protocol":"vless","listenPort":8443,"transport":{"type":"raw"},"credentials":[]}`, 400},
+		{`{"expectedRevision":1,"protocol":"anytls","listenPort":8443,"ip":"localhost"}`, 400},
+		{`{"expectedRevision":1,"protocol":"anytls","listenPort":19090,"ip":"192.0.2.1"}`, 400},
+	} {
+		if out := request("PUT", "connection/tcp", tc.body); out.Code != tc.code {
+			t.Fatalf("invalid TCP response: got %d want %d", out.Code, tc.code)
+		}
+	}
 }

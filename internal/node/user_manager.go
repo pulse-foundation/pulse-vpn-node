@@ -27,8 +27,8 @@ type UserManager struct {
 	hy                 Hysteria2Runtime
 	hyEnabled          bool
 	hyRevision         int64
-	latestPolicy       UserSnapshot // most recent SQL policy, independent of VLESS availability
-	verifiedSettings   *VLESS       // writer-owned, including effective users
+	latestPolicy       UserSnapshot // most recent SQL policy, independent of TCP availability
+	verifiedSettings   *TCP         // writer-owned, including effective users
 	reservedPorts      []int
 	store              UserStore
 	runtime            UserRuntime
@@ -40,7 +40,7 @@ type UserManager struct {
 	applied            UserSnapshot // writer-owned; never exposed to HTTP callers
 	cleanup            UserSnapshot // latest attempted intent, including an uncertain reload
 	verifiedVersion    uint64       // incremented on every local topology publication under mu
-	verified           *VLESS       // immutable verified connection, protected by mu
+	verified           *TCP         // immutable verified connection, protected by mu
 	recorded           bool
 	now                func() time.Time
 	expiryObservations []AccessExpiryObservation
@@ -123,7 +123,7 @@ func (m *UserManager) Status() UserRuntimeStatus {
 	m.mu.RLock()
 	defer m.mu.RUnlock()
 	if !m.currentGeneration() {
-		return UserRuntimeStatus{CleanupState: "retrying", Error: "VLESS unavailable"}
+		return UserRuntimeStatus{CleanupState: "retrying", Error: "TCP listener unavailable"}
 	}
 	return m.status
 }
@@ -198,7 +198,7 @@ func (m *UserManager) step(ctx context.Context) bool {
 		// still pending. Retry it before the next runtime transition, even when
 		// that newer transition will fail. Existing revocation sweeps continue.
 		if m.runtime == nil {
-			message = "VLESS unavailable"
+			message = "TCP listener unavailable"
 		} else if !m.recordApplied(ctx) {
 			message = "user application result unavailable"
 		} else if snapshot.Revision != m.applied.Revision {
@@ -247,13 +247,13 @@ func (m *UserManager) step(ctx context.Context) bool {
 	// can belong to a dead child or predate an acknowledged renewal.
 	m.expiryObservations = latchExpired(&m.latestPolicy, now, m.expiryObservations)
 	due := len(latchExpired(&m.cleanup, now, nil)) != 0
-	if (due || m.emergencyPending) && (m.source == nil || m.attempted) {
+	if (due || m.emergencyPending || m.renewalDue()) && (m.source == nil || m.attempted) {
 		applyCtx, cancel := context.WithTimeout(ctx, 20*time.Second)
 		err := m.applySnapshot(applyCtx, m.cleanup, false)
 		cancel()
 		m.emergencyPending = err != nil
 		if err != nil {
-			message = "expired credential removal pending"
+			message = "TCP reconciliation pending"
 		}
 	}
 	cleanup := "pending"
@@ -338,6 +338,11 @@ func (m *UserManager) recordApplied(ctx context.Context) bool {
 	return true
 }
 
+func (m *UserManager) renewalDue() bool {
+	r, ok := m.runtime.(interface{ RenewalDue() bool })
+	return ok && r.RenewalDue()
+}
+
 func (m *UserManager) applySnapshot(ctx context.Context, snapshot UserSnapshot, advanceRevision bool) error {
 	if m.runtime == nil {
 		return ErrUnavailable
@@ -349,15 +354,15 @@ func (m *UserManager) applySnapshot(ctx context.Context, snapshot UserSnapshot, 
 	if !ok {
 		return ErrUnavailable
 	}
-	var settings *VLESS
+	var settings *TCP
 	if snapshot.Connection != nil {
 		v := *snapshot.Connection
 		v.Users = snapshot.Active()
 		settings = &v
 	}
-	// An HY2-only change must not reload the VLESS listener. Compare
+	// An HY2-only change must not reload the TCP listener. Compare
 	// effective settings, not just desired revisions or user names.
-	if m.hy != nil && settings != nil && reflect.DeepEqual(m.verifiedSettings, settings) {
+	if m.hy != nil && settings != nil && reflect.DeepEqual(m.verifiedSettings, settings) && !m.renewalDue() {
 		return nil
 	}
 	m.verifiedSettings = nil
@@ -372,7 +377,7 @@ func (m *UserManager) applySnapshot(ctx context.Context, snapshot UserSnapshot, 
 	verified := snapshot.Connection
 	if err != nil {
 		// A failed candidate may still leave a verified previous connection.
-		reporter, ok := runtime.(interface{ VerifiedConnection() *VLESS })
+		reporter, ok := runtime.(interface{ VerifiedConnection() *TCP })
 		verified = nil
 		if ok {
 			verified = reporter.VerifiedConnection()

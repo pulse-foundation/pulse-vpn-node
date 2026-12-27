@@ -22,10 +22,10 @@ const controllerPort = 19090
 
 func (a *Adapter) ReservedPorts() []int { return []int{controllerPort} }
 
-func (a *Adapter) Start(ctx context.Context, settings *node.VLESS) (node.Runtime, error) {
+func (a *Adapter) Start(ctx context.Context, settings *node.TCP) (node.Runtime, error) {
 	process, err := Start(ctx, Options{
 		Binary: a.binary, Directory: a.directory,
-		ControllerAddress: "127.0.0.1:" + strconv.Itoa(controllerPort), VLESS: settings,
+		ControllerAddress: "127.0.0.1:" + strconv.Itoa(controllerPort), TCP: settings,
 	})
 	if err != nil {
 		return nil, err

@@ -35,7 +35,7 @@ func TestRestoreWithoutCurrentIntentDoesNotServe(t *testing.T) {
 		t.Fatal("restore served stale intent")
 	}
 	original, _ := source.Snapshot(ctx)
-	if state.Connection.Reality.PrivateKey != original.Connection.Reality.PrivateKey || state.Users[0].UUID != testUUID {
+	if state.Connection.VLESS.Reality.PrivateKey != original.Connection.VLESS.Reality.PrivateKey || state.Users[0].UUID != testUUID {
 		t.Fatal("restore changed VPN identity")
 	}
 }

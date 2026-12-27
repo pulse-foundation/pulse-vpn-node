@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"strings"
 	"time"
 
 	"github.com/pulse-foundation/pulse-vpn-node/internal/traffic"
@@ -26,8 +27,9 @@ func (c *Controller) Traffic(ctx context.Context) ([]traffic.Connection, error) 
 			json.Unmarshal(conn.Start, &start) != nil || start == nil || start.IsZero() {
 			return nil, errors.New("invalid core traffic counters")
 		}
+		identity, _, _ := strings.Cut(*conn.Metadata.InboundUser, ".")
 		result = append(result, traffic.Connection{
-			ID: conn.ID, User: *conn.Metadata.InboundUser, StartedAt: *start,
+			ID: conn.ID, User: identity, StartedAt: *start,
 			Upload: *upload, Download: *download,
 		})
 	}

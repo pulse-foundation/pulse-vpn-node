@@ -8,7 +8,7 @@ import (
 )
 
 func TestAdapterFailureReturnsNilRuntime(t *testing.T) {
-	for _, settings := range []*node.VLESS{nil, {}} {
+	for _, settings := range []*node.TCP{nil, {}} {
 		var adapter node.Core = NewAdapter("/missing-core", t.TempDir())
 		runtime, err := adapter.Start(context.Background(), settings)
 		if err == nil || runtime != nil {

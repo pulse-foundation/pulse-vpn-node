@@ -20,7 +20,7 @@ import (
 
 type Options struct {
 	Binary, Directory, ControllerAddress string
-	VLESS                                *node.VLESS
+	TCP                                  *node.TCP
 }
 
 type Process struct {
@@ -33,7 +33,8 @@ type Process struct {
 	controllerAddress string
 	stateMu           sync.RWMutex
 	uncertain         bool // The full configuration, including users, needs verification.
-	startupVLESS      *node.VLESS
+	startupTCP        *node.TCP
+	leaf              tlsLeaf
 	// The operation gate owns these fields. A new activation never reuses a
 	// listener name while an old HTTP/2 parent can still submit streams.
 	activationUncertain bool // A replacement may have changed the serving listener.
@@ -49,18 +50,18 @@ type Process struct {
 
 // Start uses ctx only for startup validation. The caller owns Stop for the child lifetime.
 func Start(ctx context.Context, o Options) (*Process, error) {
-	o.VLESS = copyVLESS(o.VLESS)
+	o.TCP = copyTCP(o.TCP)
 	host, port, err := net.SplitHostPort(o.ControllerAddress)
 	n, portErr := strconv.Atoi(port)
 	ip := net.ParseIP(host)
 	if err != nil || portErr != nil || ip == nil || !ip.IsLoopback() || n < 1 || n > 65535 {
 		return nil, errors.New("core controller must bind a loopback IP and valid port")
 	}
-	if o.VLESS != nil {
-		if err := o.VLESS.Validate(); err != nil {
+	if o.TCP != nil {
+		if err := o.TCP.Validate(); err != nil {
 			return nil, err
 		}
-		if err := preflight(o.VLESS, n, false); err != nil {
+		if err := preflight(o.TCP, n, false); err != nil {
 			return nil, err
 		}
 	}
@@ -83,10 +84,14 @@ func Start(ctx context.Context, o Options) (*Process, error) {
 	}
 	secret := hex.EncodeToString(entropy[:])
 	var name string
-	if o.VLESS != nil {
+	if o.TCP != nil {
 		name = listenerPrefix + "1"
 	}
-	data, err := render(o.ControllerAddress, secret, o.VLESS, name)
+	leaf, err := issueLeaf(o.TCP, time.Now())
+	if err != nil {
+		return nil, err
+	}
+	data, err := render(o.ControllerAddress, secret, o.TCP, name, leaf)
 	if err != nil {
 		return nil, errors.New("cannot render core configuration")
 	}
@@ -118,7 +123,7 @@ func Start(ctx context.Context, o Options) (*Process, error) {
 		cmd: cmd, done: make(chan struct{}), configPath: path,
 		controller: NewController("http://"+o.ControllerAddress, secret),
 		binary:     o.Binary, controllerAddress: o.ControllerAddress,
-		startupVLESS: o.VLESS, listenerName: name, epoch: 1, operations: make(chan struct{}, 1),
+		startupTCP: o.TCP, leaf: leaf, listenerName: name, epoch: 1, operations: make(chan struct{}, 1),
 		lifetime: lifetime, cancel: lifetimeCancel,
 	}
 	p.operations <- struct{}{}
@@ -155,15 +160,16 @@ func (p *Process) Version(ctx context.Context) (string, error) {
 // Ready verifies controller, listener ownership and TCP reachability, not end-to-end VPN health.
 func (p *Process) Ready(ctx context.Context) (string, error) {
 	p.stateMu.RLock()
-	settings := copyVLESS(p.startupVLESS)
+	settings := copyTCP(p.startupTCP)
+	leaf := p.leaf
 	uncertain := p.uncertain
 	p.stateMu.RUnlock()
 	if uncertain {
 		return "", errors.New("core configuration is not verified")
 	}
-	return p.readySettings(ctx, settings)
+	return p.readySettings(ctx, settings, leaf)
 }
-func (p *Process) readySettings(ctx context.Context, settings *node.VLESS) (string, error) {
+func (p *Process) readySettings(ctx context.Context, settings *node.TCP, leaf tlsLeaf) (string, error) {
 	version, err := p.Version(ctx)
 	if err != nil {
 		return "", err
@@ -173,9 +179,15 @@ func (p *Process) readySettings(ctx context.Context, settings *node.VLESS) (stri
 			return "", err
 		}
 		d := net.Dialer{Timeout: time.Second}
+		if settings.AnyTLS != nil {
+			if err := verifyAnyTLS(ctx, settings, leaf); err != nil {
+				return "", err
+			}
+			return version, nil
+		}
 		conn, err := d.DialContext(ctx, "tcp", settings.ProbeAddress())
 		if err != nil {
-			return "", errors.New("VLESS listener unavailable")
+			return "", errors.New("TCP listener unavailable")
 		}
 		_ = conn.Close()
 	}

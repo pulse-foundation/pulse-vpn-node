@@ -13,7 +13,7 @@ Both sources share one accounting epoch and monotonically increasing export sequ
 The lifetime byte totals include both protocols. When the latest Hysteria 2 sample is
 available and fresh, the optional user field `hysteria2` contains its lifetime
 `uploadBytes` and `downloadBytes`, and `onlineSessions` counts authorized QUIC connections.
-Subtract the Hysteria 2 subtotal to obtain VLESS bytes. `live` remains specific to Mihomo.
+Subtract the Hysteria 2 subtotal to obtain Mihomo bytes. `live` remains specific to Mihomo.
 A stale or unavailable session observation omits the Hysteria 2 field. Once disable
 is confirmed, the historical subtotal remains available with zero online sessions.
 
@@ -70,8 +70,8 @@ from old totals or checkpoints. Apply migrations through the normal managed Comp
 The date is committed atomically with traffic totals and survives core/container restart, checkpoint
 pruning, credential rotation and disabling access. Like totals, a deleted identity's date remains
 hidden and is retained if that stable name is recreated. Backward clock changes never lower it.
-Logical backups use schema 10. Schema 6 and 7 backups retain their RAW connection on restore.
-Schema 6 has unknown activity. Older Node versions cannot restore schema 10 backups or operate on
+Logical backups use schema 11. Schema 6 and 7 backups retain their RAW connection on restore.
+Schema 6 has unknown activity. Older Node versions cannot restore schema 11 backups or operate on
 the upgraded database. Transport changes retain the same user totals and accounting epoch.
 
 The same user field is included in the heartbeat's `trafficSnapshot` sent to Pulse. The panel must

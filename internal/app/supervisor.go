@@ -62,7 +62,7 @@ func (s *supervisor) run(ctx context.Context) {
 		if ctx.Err() != nil {
 			return
 		}
-		slog.Warn("managed VLESS unavailable, retrying", "delay", delay)
+		slog.Warn("managed TCP listener unavailable, retrying", "delay", delay)
 		timer := time.NewTimer(delay)
 		select {
 		case <-ctx.Done():
@@ -103,7 +103,7 @@ func stopChild(ctx context.Context, child node.Runtime) {
 	stop, cancel := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
 	defer cancel()
 	if err := child.Stop(stop); err != nil {
-		slog.Error("VLESS shutdown failed")
+		slog.Error("TCP listener shutdown failed")
 		select {
 		case <-child.Done():
 		case <-ctx.Done():
@@ -184,6 +184,6 @@ func (s *supervisor) Stop(ctx context.Context) error {
 	case <-s.done:
 		return nil
 	case <-ctx.Done():
-		return errors.New("managed VLESS shutdown timed out")
+		return errors.New("managed TCP listener shutdown timed out")
 	}
 }

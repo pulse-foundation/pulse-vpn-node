@@ -6,6 +6,7 @@ import (
 	"encoding/base64"
 	"encoding/hex"
 	"net/netip"
+	"time"
 )
 
 type Hysteria2Settings struct {
@@ -29,12 +30,20 @@ type Hysteria2Change struct {
 	Credentials      []Hysteria2Credential `json:"credentials,omitempty"`
 }
 
-func ValidHysteria2IP(value string) bool {
+func (s Hysteria2Settings) tls() IPTLS {
+	return IPTLS{IP: s.IP, CACertificate: s.CACertificate, CAPrivateKey: s.CAPrivateKey}
+}
+func (s Hysteria2Settings) Validate(now time.Time) error { return s.tls().Validate(now) }
+func (s Hysteria2Settings) IssueLeaf(now time.Time) ([]byte, time.Time, error) {
+	return s.tls().IssueLeaf(now)
+}
+
+func ValidIP(value string) bool {
 	ip, err := netip.ParseAddr(value)
 	return err == nil && ip.Zone() == "" && !ip.Is4In6() && (ip.IsGlobalUnicast() || ip.IsLoopback())
 }
 
-func Hysteria2Hash(password string) (string, error) {
+func PasswordHash(password string) (string, error) {
 	if len(password) != 43 {
 		return "", ErrInvalid
 	}

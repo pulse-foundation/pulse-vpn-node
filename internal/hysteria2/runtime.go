@@ -36,7 +36,7 @@ func New(binary, directory string, store store, reserved []int) *Runtime {
 }
 
 // Pick distinct loopback ports from the deployment layout, including the
-// desired VLESS port even when its process has not yet bound the socket.
+// desired TCP port even when its process has not yet bound the socket.
 func (r *Runtime) addresses(vlessPort int) (string, string) {
 	var auth string
 	for port := 19091; port <= 19094; port++ {

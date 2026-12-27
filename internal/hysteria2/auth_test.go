@@ -22,7 +22,7 @@ func (fn accessFunc) Hysteria2User(ctx context.Context, hash string) (node.Manag
 
 func TestAuthAndRevocation(t *testing.T) {
 	password := base64.RawURLEncoding.EncodeToString(make([]byte, 32))
-	hash, _ := node.Hysteria2Hash(password)
+	hash, _ := node.PasswordHash(password)
 	user := node.ManagedUser{Name: "alice", Enabled: true, CredentialRevision: 1, Hysteria2PasswordHash: hash}
 	snap := node.UserSnapshot{Revision: 1, Users: []node.ManagedUser{user}}
 	var denied bool
@@ -76,7 +76,7 @@ func TestAuthAndRevocation(t *testing.T) {
 
 func TestAuthReadRacingRotation(t *testing.T) {
 	password := base64.RawURLEncoding.EncodeToString(make([]byte, 32))
-	hash, _ := node.Hysteria2Hash(password)
+	hash, _ := node.PasswordHash(password)
 	old := node.ManagedUser{Name: "alice", Enabled: true, CredentialRevision: 1, Hysteria2PasswordHash: hash}
 	entered, release := make(chan struct{}), make(chan struct{})
 	r := &registry{sessions: map[string]*session{}, store: accessFunc(func(_ context.Context, h string) (node.ManagedUser, int64, error) {

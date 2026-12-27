@@ -3,7 +3,7 @@
 Go server agent for Pulse VPN, running pinned Mihomo and optional Hysteria 2 processes. Pulse remains the control
 panel; VPN clients connect directly to this node. This repository is GPLv3.
 
-The complete node provides VLESS + REALITY over raw TCP with Vision or XHTTP, optional [Hysteria 2](docs/hysteria2.md), live user management,
+The complete node provides a [TCP listener](docs/connections-and-access.md) with VLESS + REALITY over raw TCP with Vision or XHTTP, or AnyTLS, optional [Hysteria 2](docs/hysteria2.md), live user management,
 approximate per-user traffic totals, resource metrics, configured network checks and a 15-minute
 in-memory telemetry buffer. PostgreSQL stores users, operations and traffic totals. Pulse owns
 monitoring history; its importer and dashboards are separate work.
@@ -65,7 +65,7 @@ docker run --rm --network none --read-only --cap-drop ALL \
 ```
 
 The managed node starts healthy with `vpnConfigured: false` and no public VPN listener. Create its
-single VLESS/REALITY connection through `PUT /api/v1/connection`, then add users through the
+single TCP connection through `PUT /api/v1/connection/tcp`, then add users through the
 [managed API](docs/live-users.md). The default Compose mapping expects internal port 8443. Keys and
 short IDs are generated once and persisted in PostgreSQL when the connection is created. Init does
 not contact a REALITY target or validate its TLS compatibility.
@@ -140,7 +140,7 @@ database; changing `vless.json` does not reset managed users. Transport changes 
 ## Verify
 
 The Go integration package uses the full node plus the single test overlay. It builds the images
-once, then runs sequential subtests: `Compose`, `Init`, `Postgres`, `Hysteria2`, `Lifecycle`, `Reality`, `Transport`, `XHTTPCreate`, `Users`, `Traffic`
+once, then runs sequential subtests: `Compose`, `Init`, `Postgres`, `AnyTLS`, `Hysteria2`, `Lifecycle`, `Reality`, `Transport`, `XHTTPCreate`, `Users`, `Traffic`
 and `Telemetry`. A failed image preparation stops the suite without retrying in later scenarios. Each Docker scenario
 refuses stale resources and cleans up its own project via
 `t.Cleanup`, including failures. No persistent node settings are needed.
@@ -157,7 +157,7 @@ The default, including CI, builds from the current checkout and checks the resul
 throughout the test run. A regression test also verifies that unsafe Compose configuration stops
 both full and individually selected scenarios before runtime preparation.
 
-These cover Hysteria 2 alongside VLESS, effective Compose isolation, authentication/lifecycle, RAW to XHTTP conversion and rollback, live user
+These cover AnyTLS with independent Hysteria 2 sessions, Hysteria 2 alongside VLESS, effective Compose isolation, authentication/lifecycle, RAW to XHTTP conversion and rollback, live user
 changes with existing sessions, database outages, persistent traffic totals and telemetry catch-up.
 They establish local compatibility, not filtering resistance or mobile-app behavior.
 

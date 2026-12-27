@@ -9,19 +9,19 @@ import (
 	"github.com/pulse-foundation/pulse-vpn-node/internal/node"
 )
 
-func preflight(v *node.VLESS, controllerPort int, owned bool) error {
+func preflight(v *node.TCP, controllerPort int, owned bool) error {
 	if v == nil {
 		return nil
 	}
 	if v.Port == controllerPort {
-		return errors.New("VLESS port conflicts with core controller")
+		return errors.New("TCP port conflicts with core controller")
 	}
 	if owned {
 		return nil
 	}
 	listener, err := net.Listen("tcp", v.Address())
 	if err != nil {
-		return errors.New("VLESS listen address is unavailable")
+		return errors.New("TCP listen address is unavailable")
 	}
 	return listener.Close()
 }
@@ -34,7 +34,7 @@ func ownsListener(ctx context.Context, pid, port int) error {
 		return err
 	}
 	if inode == "" {
-		return errors.New("VLESS listener is not owned by core")
+		return errors.New("TCP listener is not owned by core")
 	}
 	return nil
 }

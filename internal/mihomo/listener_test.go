@@ -66,7 +66,7 @@ func TestReadyRejectsPortClaimedDuringCoreValidation(t *testing.T) {
 	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
 	defer cancel()
 	go func() {
-		p, err := Start(ctx, Options{Binary: binary, Directory: dir, ControllerAddress: "127.0.0.1:19090", VLESS: vpn})
+		p, err := Start(ctx, Options{Binary: binary, Directory: dir, ControllerAddress: "127.0.0.1:19090", TCP: vpn.TCP()})
 		results <- result{p, err}
 	}()
 	deadline := time.Now().Add(2 * time.Second)
@@ -79,7 +79,7 @@ func TestReadyRejectsPortClaimedDuringCoreValidation(t *testing.T) {
 		}
 		time.Sleep(5 * time.Millisecond)
 	}
-	foreign, err := net.Listen("tcp", vpn.Address())
+	foreign, err := net.Listen("tcp", vpn.TCP().Address())
 	if err != nil {
 		t.Fatal(err)
 	}

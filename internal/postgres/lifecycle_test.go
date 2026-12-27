@@ -108,7 +108,7 @@ func TestLegacyImportPreservesRevocationsAndKeys(t *testing.T) {
 		t.Fatal(err)
 	}
 	snapshot, err := s.InitializeManaged(ctx, v)
-	if err != nil || snapshot.Connection.Reality.PrivateKey != v.Reality.PrivateKey || snapshot.Users[0].Enabled || snapshot.Revision != 2 {
+	if err != nil || snapshot.Connection.VLESS.Reality.PrivateKey != v.Reality.PrivateKey || snapshot.Users[0].Enabled || snapshot.Revision != 2 {
 		t.Fatal("legacy import reset keys or revoked user")
 	}
 	changed, err := connectionRequest(1, "unused").NewSettings()
@@ -116,7 +116,7 @@ func TestLegacyImportPreservesRevocationsAndKeys(t *testing.T) {
 		t.Fatal(err)
 	}
 	snapshot, err = s.InitializeManaged(ctx, changed)
-	if err != nil || snapshot.Connection.Reality.PrivateKey != v.Reality.PrivateKey || snapshot.Users[0].Enabled {
+	if err != nil || snapshot.Connection.VLESS.Reality.PrivateKey != v.Reality.PrivateKey || snapshot.Users[0].Enabled {
 		t.Fatal("retained startup file overwrote managed state")
 	}
 }
@@ -289,7 +289,7 @@ func TestLifecycleOperationFailureRollsBackAllIntent(t *testing.T) {
 				t.Fatal("operation constraint did not reject mutation")
 			}
 			after, err := s.Snapshot(ctx)
-			if err != nil || after.Revision != before.Revision || (after.Connection == nil) != (before.Connection == nil) || after.Connection != nil && after.Connection.Transport.Type != "raw" || len(after.Users) != len(before.Users) || len(after.RevokedNames) != 0 {
+			if err != nil || after.Revision != before.Revision || (after.Connection == nil) != (before.Connection == nil) || after.Connection != nil && after.Connection.VLESS.Transport.Type != "raw" || len(after.Users) != len(before.Users) || len(after.RevokedNames) != 0 {
 				t.Fatal("failed operation left partial intent")
 			}
 			if kind != "connection" && (after.Users[0].UUID != before.Users[0].UUID || after.Users[0].RuntimeName != before.Users[0].RuntimeName || !after.Users[0].Enabled) {

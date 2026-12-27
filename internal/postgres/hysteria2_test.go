@@ -25,7 +25,7 @@ func TestHysteria2MigrationProvisionAndRestore(t *testing.T) {
 		t.Fatal("missing test settings")
 	}
 	v.Port = 19092 // Valid before schema 10 and still usable with HY2.
-	raw, _ := encodeConnection(v)
+	raw, _ := json.Marshal(v)
 	_, err = s.pool.Exec(ctx, `UPDATE node_user_state SET initialized=true,connection_initialized=true,revision=1,vless_connection=$1`, raw)
 	if err != nil {
 		t.Fatal("schema9 setup failed")
@@ -58,7 +58,7 @@ func TestHysteria2MigrationProvisionAndRestore(t *testing.T) {
 	if replay, err := s.ChangeHysteria2(ctx, c); err != nil || replay != op {
 		t.Fatal("idempotent replay failed")
 	}
-	hash, _ := node.Hysteria2Hash(hySecret(1))
+	hash, _ := node.PasswordHash(hySecret(1))
 	if u, rev, err := s.Hysteria2User(ctx, hash); err != nil || rev != 2 || u.Name != "alice" {
 		t.Fatal("missing authenticated identity")
 	}
@@ -75,7 +75,7 @@ func TestHysteria2MigrationProvisionAndRestore(t *testing.T) {
 		t.Fatal("rotation without password accepted")
 	}
 	backup, err := s.ExportBackup(ctx)
-	if err != nil || backup.SchemaVersion != 10 || bytes.Contains(backup.Users, []byte(hySecret(1))) || !bytes.Contains(backup.Users, []byte(hash)) {
+	if err != nil || backup.SchemaVersion != BackupSchemaVersion || bytes.Contains(backup.Users, []byte(hySecret(1))) || !bytes.Contains(backup.Users, []byte(hash)) {
 		t.Fatal("backup credential mismatch")
 	}
 	for _, enabled := range []bool{false, true} {
@@ -99,6 +99,13 @@ func TestHysteria2MigrationProvisionAndRestore(t *testing.T) {
 	}
 	var state map[string]any
 	_ = json.Unmarshal(backup.State, &state)
+	saved := state["hysteria2"]
+	delete(state, "hysteria2")
+	backup.State, _ = json.Marshal(state)
+	if _, err = invalid.RestoreBackup(ctx, backup, nil); !errors.Is(err, node.ErrInvalid) {
+		t.Fatal("accepted schema 11 without hysteria2 state")
+	}
+	state["hysteria2"] = saved
 	state["hysteria2"].(map[string]any)["caPrivateKey"] = "invalid"
 	backup.State, _ = json.Marshal(state)
 	if _, err = invalid.RestoreBackup(ctx, backup, nil); err == nil {
@@ -165,5 +172,17 @@ func TestHysteria2TrafficGenerations(t *testing.T) {
 	totals, err = target.TrafficTotals(ctx)
 	if err != nil || totals.AccountingSequence != 0 || totals.Users[0].UploadBytes != 40 || totals.Users[0].DownloadBytes != 212 {
 		t.Fatal("restore double counted or lost totals")
+	}
+}
+
+func TestHysteria2BackupFieldPresence(t *testing.T) {
+	for _, version := range []int{10, 11} {
+		if _, err := restoreHysteria2(version, nil, nil); !errors.Is(err, node.ErrInvalid) {
+			t.Fatal("missing Hysteria 2 state accepted")
+		}
+		raw, err := restoreHysteria2(version, json.RawMessage("null"), nil)
+		if err != nil || raw != nil {
+			t.Fatal("explicit null rejected")
+		}
 	}
 }

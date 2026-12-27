@@ -1,9 +1,9 @@
 # Live user management
 
 Managed connection and user state require the node's own PostgreSQL database. A fresh managed node
-may start idle with no VPN listener. Mihomo v1.19.35 serves VLESS. The [optional Hysteria 2 adapter](hysteria2.md) shares its access policy. The API commits desired state; an
+may start idle with no VPN listener. Mihomo v1.19.35 serves the selected TCP protocol. The [optional Hysteria 2 adapter](hysteria2.md) shares its access policy. The API commits desired state; an
 application-owned reconciler validates and reloads the running core, without restarting its process.
-Changing users recreates the VLESS listener internally: established unrelated TCP/UDP sessions are
+Changing users recreates the TCP listener internally: established unrelated TCP/UDP sessions are
 tested for continuity, but a simultaneous new handshake may need to retry during listener replacement.
 
 ## Local acceptance
@@ -76,7 +76,14 @@ cannot be reused by any user. Rotating to the current UUID is a safe no-op with 
 credentials use baseline 1. It does not change on ordinary updates or same-credential rotation retries. Names remain stable accounting
 keys; display-name changes belong to the caller. Client-profile export is outside this API.
 
-Credential generations use separate internal runtime names. Retirement sweeps close the old
+Creation and rotation require `anytlsPassword` for AnyTLS and `hysteria2Password` for enabled HY2.
+Supply both when both protocols are active. Rotating to a new UUID retires any omitted inactive
+password. With the current UUID, omitted inactive passwords are preserved and supplied passwords
+must match. Disabled users retain their credentials so re-enabling requires no new secret.
+
+Credential generations use separate internal runtime names. Re-enabling a disabled or expired access
+also changes its inbound identity so a pooled parent from a previous activation cannot regain access.
+Mihomo traffic strips the activation suffix before resolving the stable credential name. Retirement sweeps close the old
 credential's sessions while leaving the replacement credential and unrelated users alone. All
 runtime names remain mapped to the same stable accounting name, including late-observed sessions.
 History is bounded at 65,536 credentials: exhaustion rejects new credentials without forgetting
@@ -88,7 +95,7 @@ return 409. Invalid input returns 400, missing operation 404, unavailable manage
 HTTP/DB commit result should be retried with the same key and identical body, never a new key.
 
 An operation is `applied` after the affected runtime changes and local version/listener checks.
-Hysteria 2 settings alone leave the VLESS configuration in place. Failed attempts
+Hysteria 2 settings alone leave the TCP configuration in place. Failed attempts
 remain retryable; they never roll back desired data or restart the shared core. Concurrent changes
 may coalesce: skipped older operations become `superseded` after the latest revision applies. The
 runtime's `appliedRevision` and `applyingRevision` distinguish this process's observations from durable
@@ -119,9 +126,9 @@ may remain physically open; this is access denial, not proof of transport drain.
 `GET /api/v1/connection` uses the same bearer authentication and `Cache-Control: no-store`
 as the other management routes. The response includes `schemaVersion: 1`, the shared `revision`,
 the last verified `appliedRevision`, and the public `connection` and `desiredConnection` descriptors.
-A missing or unverified listener yields `connection: null`. Each descriptor includes `protocol: "vless"`,
+A missing or unverified listener yields `connection: null`. A VLESS descriptor includes `protocol: "vless"`,
 the internal `listenPort`, `reality: {"publicKey": "…", "shortIds": ["…"], "serverNames": ["…"]}`
-and [transport settings](connections-and-access.md).
+and [transport settings](connections-and-access.md). An AnyTLS descriptor contains only the protocol, internal port and public IP and root CA in `tls`.
 The public key is derived with Go X25519 from validated applied material, encoded as unpadded
 base64url. Private keys, user identities/UUIDs and REALITY destination are never included.
 The descriptor is published only after the common reconciler verifies the applied connection, and

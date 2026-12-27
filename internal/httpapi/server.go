@@ -24,6 +24,8 @@ type Status struct {
 type Capabilities struct {
 	Hysteria2Version           int      `json:"hysteria2Version,omitempty"`
 	Hysteria2Ready             *bool    `json:"hysteria2Ready,omitempty"`
+	TCPProtocols               []string `json:"tcpProtocols,omitempty"`
+	TCPProtocolVersion         int      `json:"tcpProtocolVersion,omitempty"`
 	ConnectionTransports       []string `json:"connectionTransports,omitempty"`
 	ConnectionTransportVersion int      `json:"connectionTransportVersion,omitempty"`
 	TelemetryPushVersion       int      `json:"telemetryPushVersion"`
@@ -95,6 +97,10 @@ func NewWithServices(token string, vpnConfigured bool, check func(context.Contex
 			}
 		}
 
+		if managed && services.Users.TCPSupported() {
+			status.Capabilities.TCPProtocolVersion = node.TCPProtocolVersion
+			status.Capabilities.TCPProtocols = []string{node.ProtocolVLESS, node.ProtocolAnyTLS}
+		}
 		if managed && services.Users.Hysteria2Supported() {
 			status.Capabilities.Hysteria2Version = 1
 			status.Capabilities.Hysteria2Ready = services.Users.Hysteria2Ready()

@@ -26,6 +26,8 @@ func TestNode(t *testing.T) {
 				l.compose(t, "run", "--rm", "--no-deps", "postgres-check")
 			case "LegacyPort":
 				l.legacyPort(t)
+			case "AnyTLS":
+				l.anyTLS(t)
 			case "Hysteria2":
 				l.hysteria2(t)
 			case "Lifecycle":
@@ -100,7 +102,7 @@ func (l *lab) reality(t *testing.T) {
 		l.probe(t, name)
 	}
 	failed := l.run(30*time.Second, l.args("run", "--rm", "--no-deps", "-e", "PULSE_NODE_DATABASE_URL_FILE=", "--entrypoint", "/bin/sh", "node", "-c", `nc -l -p 8443 >/dev/null 2>&1 & while ! netstat -ltn | grep -q ":8443 "; do sleep 0.05; done; exec /usr/local/bin/pulse-vpn-node`)...)
-	need(t, failed.expectedFailure("VLESS listen address is unavailable"), "occupied listener port did not fail startup")
+	need(t, failed.expectedFailure("TCP listen address is unavailable"), "occupied listener port did not fail startup")
 	l.compose(t, "stop", "node")
 	l.probe(t, "reject-stopped-node")
 	t.Log("occupied-port rejection and stopped-node rejection verified")
@@ -173,6 +175,9 @@ func (l *lab) managedProbe(t *testing.T, name string, writable bool) {
 	service := "probe"
 	if writable {
 		service = "configure"
+	}
+	if name == "anytls-live" {
+		args = append(args, "--use-aliases")
 	}
 	args = append(args, service, name)
 	r := l.run(3*time.Minute, l.args(args...)...)

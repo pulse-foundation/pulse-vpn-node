@@ -13,10 +13,11 @@ import (
 // Connection is the public, credential-free description of a verified listener.
 // User reconciliation never changes its transport settings.
 type Connection struct {
-	Protocol   string              `json:"protocol"`
-	Transport  ConnectionTransport `json:"transport"`
-	ListenPort int                 `json:"listenPort"`
-	Reality    ConnectionReality   `json:"reality"`
+	Protocol   string               `json:"protocol"`
+	Transport  *ConnectionTransport `json:"transport,omitempty"`
+	ListenPort int                  `json:"listenPort"`
+	Reality    *ConnectionReality   `json:"reality,omitempty"`
+	TLS        *PublicTLS           `json:"tls,omitempty"`
 }
 type ConnectionTransport struct {
 	Type string `json:"type"`
@@ -31,20 +32,25 @@ type ConnectionReality struct {
 }
 
 // DescribeConnection validates applied settings and copies only public fields.
-func DescribeConnection(v *VLESS) (*Connection, error) {
+func DescribeConnection(v *TCP) (*Connection, error) {
 	if v == nil {
 		return nil, nil
 	}
 	if err := v.Validate(); err != nil {
 		return nil, errors.New("invalid connection settings")
 	}
-	public, err := v.Reality.publicKey()
+	if v.AnyTLS != nil {
+		return &Connection{Protocol: ProtocolAnyTLS, ListenPort: v.Port, TLS: &PublicTLS{IP: v.AnyTLS.IP, CACertificate: v.AnyTLS.CACertificate}}, nil
+	}
+	transport := v.VLESS.Transport
+	reality := v.VLESS.Reality
+	public, err := reality.publicKey()
 	if err != nil {
 		return nil, err
 	}
 	return &Connection{
-		Protocol: "vless", Transport: v.EffectiveTransport(), ListenPort: v.Port,
-		Reality: ConnectionReality{PublicKey: public, ShortIDs: append([]string(nil), v.Reality.ShortIDs...), ServerNames: append([]string(nil), v.Reality.ServerNames...)},
+		Protocol: "vless", Transport: &transport, ListenPort: v.Port,
+		Reality: &ConnectionReality{PublicKey: public, ShortIDs: append([]string(nil), reality.ShortIDs...), ServerNames: append([]string(nil), reality.ServerNames...)},
 	}, nil
 }
 
@@ -129,10 +135,7 @@ type ConnectionChange struct {
 	ExpectedRevision int64          `json:"expectedRevision"`
 	Transport        TransportInput `json:"transport"`
 	ListenPort       int            `json:"listenPort"`
-	Reality          struct {
-		Destination string   `json:"destination"`
-		ServerNames []string `json:"serverNames"`
-	} `json:"reality"`
+	Reality          RealityInput   `json:"reality"`
 }
 
 func (c ConnectionChange) NewSettings() (*VLESS, error) {

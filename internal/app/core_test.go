@@ -14,10 +14,10 @@ import (
 type testCore struct {
 	runtime  *testRuntime
 	err      error
-	settings *node.VLESS
+	settings *node.TCP
 }
 
-func (c *testCore) Start(_ context.Context, settings *node.VLESS) (node.Runtime, error) {
+func (c *testCore) Start(_ context.Context, settings *node.TCP) (node.Runtime, error) {
 	c.settings = settings
 	if c.err != nil {
 		return nil, c.err
@@ -71,7 +71,7 @@ func TestRunUsesIndependentCoreAndStopsIt(t *testing.T) {
 			if !runtime.stopped {
 				t.Fatal("runtime was not stopped")
 			}
-			if core.settings != settings {
+			if core.settings == nil || core.settings.VLESS == nil {
 				t.Fatal("VPN settings not passed to selected core")
 			}
 		})

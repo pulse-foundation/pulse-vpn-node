@@ -1,35 +1,34 @@
 # Optional Hysteria 2
 
-A PostgreSQL-managed node can serve Hysteria 2 over QUIC next to its one VLESS listener.
-It starts disabled, including after migrating schema 9 to 10. A transport change affects
-only VLESS. The user name, access policy, operation revision and lifetime totals are shared.
+A PostgreSQL-managed node can serve Hysteria 2 over QUIC next to its one TCP listener.
+It starts disabled, including after migrating schema 9 to 10. A TCP protocol change preserves the UDP listener, its trust material and ongoing sessions. The user name, access policy, operation revision and lifetime totals are shared.
 A file-only instance has no Hysteria 2 API.
 
 ## Deployment
 
 The agent runs the pinned server inside the node container. Keep TCP 443 mapped to 8443
-for VLESS. For Hysteria 2 add a single UDP binding to the node service in the deployment
+for VLESS or AnyTLS. For Hysteria 2 add a single UDP binding to the node service in the deployment
 Compose file. Use the intended public address family, for example `0.0.0.0:443:8443/udp`
 for IPv4 or `[::]:443:8443/udp` for IPv6. Allow this UDP port in the host and provider
 firewalls. Provision 256 MiB and 128 PIDs for the node
 (`PULSE_NODE_MEMORY_LIMIT=256m`, `PULSE_NODE_PIDS_LIMIT=128` in the supplied Compose).
-The container may need recreation, interrupting VLESS. Keep the management API, PostgreSQL,
+The container may need recreation, interrupting TCP sessions. Keep the management API, PostgreSQL,
 Mihomo controller, HTTP Auth and statistics private. The two Hysteria 2 loopback services use distinct TCP ports from 19091–19094,
-skipping the management, controller and desired VLESS ports.
+skipping the management, controller and desired TCP ports.
 
 Use the authenticated management API over the existing SSH tunnel. Check
 `capabilities.hysteria2Version: 1` on `GET /api/v1/status`. When the optional service is
 enabled, `capabilities.hysteria2Ready` reports its last local check. A failure there leaves
-management and VLESS available. Read `GET /api/v1/hysteria2` for desired `enabled`, current
+management and TCP available. Read `GET /api/v1/hysteria2` for desired `enabled`, current
 `revision`, `appliedRevision`, local `ready`, public `ip`, `caCertificate` and running
-`version`. The latter appears only when ready. IP and CA remain after disable.
+`version`. The latter appears only when ready. IP and CA remain after disable. Changing the IP requires disabling the listener first.
 
-Back up the node first. With a configured VLESS connection, send `PUT /api/v1/hysteria2`
+Back up the node first. With a configured TCP connection, send `PUT /api/v1/hysteria2`
 with an `Idempotency-Key`, the current `expectedRevision`, `enabled: true`, the literal
 public `ip`, and `credentials` for existing users missing Hysteria 2 passwords. Each
 entry contains `name`, the current `uuid` and `hysteria2Password`. Include disabled users
 too. The controller generates and retains a separate 32-byte random password per access,
-encoded as 43 unpadded base64url characters. Never reuse the VLESS UUID. Node stores a
+encoded as 43 unpadded base64url characters. Use a separate password from AnyTLS. Never reuse the VLESS UUID. Node stores a
 SHA-256 verifier of the ASCII password. A mismatched UUID or existing password rejects
 the entire operation. Retry with the same body and key after an uncertain acknowledgement.
 
@@ -53,7 +52,8 @@ and `tls.server_name` to the IP. Keep TLS verification enabled. A leaf fingerpri
 break after restart.
 
 Creation and rotation require `hysteria2Password` while enabled. They may also supply it
-while disabled. Rotation without a password while disabled clears the old verifier.
+while disabled. Rotating to a new UUID without a password while disabled clears the old verifier.
+Retrying with the current UUID preserves the verifier and any supplied password must match.
 Ordinary edits preserve the password. Re-enabling requires a verifier for every current user.
 A disabled, deleted, expired or recovery-held access cannot establish a new session.
 

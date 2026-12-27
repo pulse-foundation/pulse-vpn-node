@@ -74,6 +74,7 @@ var schemaMigrationFiles = []string{
 	"migrations/008_connection_endpoints.sql",
 	"migrations/009_connection_transport.sql",
 	"migrations/010_hysteria2.sql",
+	"migrations/011_tcp_anytls.sql",
 }
 
 // Migrate applies reviewed embedded SQL atomically and records its checksum.
@@ -172,7 +173,7 @@ func snapshot(ctx context.Context, tx pgx.Tx, revision int64) (node.UserSnapshot
 	result := node.UserSnapshot{Revision: revision, Users: []node.ManagedUser{}}
 	var settings, hy []byte
 	var recovery node.RecoveryStatus
-	if err := tx.QueryRow(ctx, "SELECT connection_initialized,vless_connection,hysteria2,COALESCE(recovery_generation::text,''),recovery_pending,COALESCE(recovery_request_id::text,''),recovery_restore_revision FROM node_user_state WHERE singleton").Scan(&result.Managed, &settings, &hy, &recovery.Generation, &recovery.Pending, &recovery.RequestID, &recovery.RestoreRevision); err != nil {
+	if err := tx.QueryRow(ctx, "SELECT connection_initialized,tcp_connection,hysteria2,COALESCE(recovery_generation::text,''),recovery_pending,COALESCE(recovery_request_id::text,''),recovery_restore_revision FROM node_user_state WHERE singleton").Scan(&result.Managed, &settings, &hy, &recovery.Generation, &recovery.Pending, &recovery.RequestID, &recovery.RestoreRevision); err != nil {
 		return result, node.ErrUnavailable
 	}
 	if recovery.Generation != "" {
@@ -183,18 +184,28 @@ func snapshot(ctx context.Context, tx pgx.Tx, revision int64) (node.UserSnapshot
 	if err != nil {
 		return result, err
 	}
-	result.Connection, err = decodeConnection(settings)
+	connection, err := decodeConnection(settings)
 	if err != nil {
 		return result, err
 	}
-	rows, err := tx.Query(ctx, "SELECT u.name,u.uuid::text,COALESCE(u.hysteria2_password_hash,''),u.enabled,u.credential_revision,c.runtime_name,u.expires_at,u.policy_revision,u.expiry_enforced_revision,u.renewal_revision,COALESCE(u.recovery_hold_id::text,''),u.recovery_hold_revision,COALESCE(u.released_recovery_hold_id::text,''),u.recovery_release_policy_revision FROM node_users u JOIN node_user_credentials c ON c.uuid=u.uuid WHERE NOT u.deleted ORDER BY u.name LIMIT $1", maxUsers+1)
+	result.Connection = connection.active()
+	rows, err := tx.Query(ctx, "SELECT u.name,u.uuid::text,COALESCE(u.anytls_password,''),COALESCE(c.anytls_password_hash,''),COALESCE(u.activation_revision,0),COALESCE(u.hysteria2_password_hash,''),u.enabled,u.credential_revision,c.runtime_name,u.expires_at,u.policy_revision,u.expiry_enforced_revision,u.renewal_revision,COALESCE(u.recovery_hold_id::text,''),u.recovery_hold_revision,COALESCE(u.released_recovery_hold_id::text,''),u.recovery_release_policy_revision FROM node_users u LEFT JOIN node_user_credentials c ON c.uuid=u.uuid AND NOT c.revoked AND c.user_name=u.name WHERE NOT u.deleted ORDER BY u.name LIMIT $1", maxUsers+1)
 	if err != nil {
 		return node.UserSnapshot{}, node.ErrUnavailable
 	}
 	defer rows.Close()
 	for rows.Next() {
 		var u node.ManagedUser
-		if err := rows.Scan(&u.Name, &u.UUID, &u.Hysteria2PasswordHash, &u.Enabled, &u.CredentialRevision, &u.RuntimeName, &u.ExpiresAt, &u.PolicyRevision, &u.ExpiryEnforcedRevision, &u.RenewalRevision, &u.RecoveryHoldID, &u.RecoveryHoldRevision, &u.ReleasedRecoveryHoldID, &u.RecoveryReleasePolicyRevision); err != nil {
+		var hash string
+		if err := rows.Scan(&u.Name, &u.UUID, &u.AnyTLSPassword, &hash, &u.Activation, &u.Hysteria2PasswordHash, &u.Enabled, &u.CredentialRevision, &u.RuntimeName, &u.ExpiresAt, &u.PolicyRevision, &u.ExpiryEnforcedRevision, &u.RenewalRevision, &u.RecoveryHoldID, &u.RecoveryHoldRevision, &u.ReleasedRecoveryHoldID, &u.RecoveryReleasePolicyRevision); err != nil {
+			return node.UserSnapshot{}, node.ErrUnavailable
+		}
+		if u.AnyTLSPassword != "" {
+			digest, err := node.PasswordHash(u.AnyTLSPassword)
+			if err != nil || digest != hash || digest == u.Hysteria2PasswordHash {
+				return node.UserSnapshot{}, node.ErrUnavailable
+			}
+		} else if hash != "" || connection.Protocol == node.ProtocolAnyTLS {
 			return node.UserSnapshot{}, node.ErrUnavailable
 		}
 		result.Users = append(result.Users, u)
@@ -303,8 +314,13 @@ func (s *Store) Change(ctx context.Context, c node.UserChange) (node.Operation, 
 	if !keyPattern.MatchString(c.Key) || !namePattern.MatchString(c.Name) || c.ExpectedRevision < 0 || (c.UUID != "" && !validUUID(c.UUID)) || (c.Kind != "" && c.Kind != "delete" && c.Kind != "rotate") || (c.Kind == "delete" && c.UUID != "") || (c.Kind == "rotate" && c.UUID == "") {
 		return node.Operation{}, node.ErrInvalid
 	}
+	if c.AnyTLSPassword != "" {
+		if _, err := node.PasswordHash(c.AnyTLSPassword); err != nil || c.UUID == "" || c.Kind == "delete" {
+			return node.Operation{}, node.ErrInvalid
+		}
+	}
 	if c.Hysteria2Password != "" {
-		if _, err := node.Hysteria2Hash(c.Hysteria2Password); err != nil || c.Kind == "delete" {
+		if _, err := node.PasswordHash(c.Hysteria2Password); err != nil || c.Kind == "delete" {
 			return node.Operation{}, node.ErrInvalid
 		}
 	}
@@ -332,12 +348,15 @@ func (s *Store) Change(ctx context.Context, c node.UserChange) (node.Operation, 
 	if c.Hysteria2Password != "" {
 		body = append(append(body, '\n'), c.Hysteria2Password...)
 	}
+	if c.AnyTLSPassword != "" {
+		body = append(append(body, "\nanytls:"...), c.AnyTLSPassword...)
+	}
 	hash := sha256.Sum256(body)
 	return s.change(ctx, c.Key, c.ExpectedRevision, hash, func(ctx context.Context, tx pgx.Tx, revision int64) error {
 		// A user intent cannot be verified applied without a connection. Idle nodes
 		// expose reads/revisions so callers can create the singleton first.
 		var idle bool
-		if err = tx.QueryRow(ctx, "SELECT connection_initialized AND vless_connection IS NULL FROM node_user_state WHERE singleton").Scan(&idle); err != nil {
+		if err = tx.QueryRow(ctx, "SELECT connection_initialized AND tcp_connection IS NULL FROM node_user_state WHERE singleton").Scan(&idle); err != nil {
 			return node.ErrUnavailable
 		}
 		if idle {
@@ -396,6 +415,9 @@ func (s *Store) change(ctx context.Context, key string, expected int64, hash [32
 	}
 	revision++
 	if err = apply(ctx, tx, revision); err != nil {
+		return node.Operation{}, err
+	}
+	if err = checkIndependentPasswords(ctx, tx); err != nil {
 		return node.Operation{}, err
 	}
 

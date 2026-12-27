@@ -13,7 +13,7 @@ import (
 	"time"
 )
 
-const BackupSchemaVersion = 10
+const BackupSchemaVersion = 11
 const maxBackupSize = 64 << 20
 const trafficRestoreSQL = `INSERT INTO node_traffic_totals SELECT * FROM jsonb_populate_recordset(NULL::node_traffic_totals,$1)`
 const legacyTrafficRestoreSQL = `INSERT INTO node_traffic_totals(user_name,upload_bytes,download_bytes,last_activity_at)
@@ -35,6 +35,7 @@ type DatabaseBackup struct {
 }
 
 type RecoveryUser struct {
+	AnyTLSPassword     string     `json:"anytlsPassword,omitempty"`
 	Hysteria2Password  string     `json:"hysteria2Password,omitempty"`
 	Name               string     `json:"name"`
 	UUID               string     `json:"uuid"`
@@ -82,7 +83,7 @@ func (s *Store) ExportBackup(ctx context.Context) (DatabaseBackup, error) {
 		query       string
 		destination *json.RawMessage
 	}{
-		{"SELECT (to_jsonb(s) - 'vless_connection') || jsonb_build_object('connection_settings', s.vless_connection) FROM node_user_state s WHERE singleton", &result.State},
+		{"SELECT (to_jsonb(s) - 'tcp_connection') || jsonb_build_object('connection_settings', s.tcp_connection) FROM node_user_state s WHERE singleton", &result.State},
 		{"SELECT COALESCE(jsonb_agg(u ORDER BY name),'[]'::jsonb) FROM node_users u", &result.Users},
 		{"SELECT COALESCE(jsonb_agg(c ORDER BY uuid),'[]'::jsonb) FROM node_user_credentials c", &result.Credentials},
 		{"SELECT COALESCE(jsonb_agg(o ORDER BY revision),'[]'::jsonb) FROM node_user_operations o", &result.Operations},
@@ -184,7 +185,7 @@ func (s *Store) RestoreBackup(ctx context.Context, b DatabaseBackup, intent *Rec
 	if err != nil || hy != nil && connection == nil {
 		return result, node.ErrInvalid
 	}
-	if _, err = tx.Exec(ctx, `UPDATE node_user_state SET initialized=true,revision=$1,applied_revision=0,connection_initialized=$2,vless_connection=$3,recovery_generation=$4,recovery_pending=$5,recovery_request_id=$6,recovery_request_hash=$7,recovery_restore_revision=$1,hysteria2=$8 WHERE singleton`, revision, state.ConnectionInitialized, connection, id, result.Pending, requestID, requestHash, hy); err != nil {
+	if _, err = tx.Exec(ctx, `UPDATE node_user_state SET initialized=true,revision=$1,applied_revision=0,connection_initialized=$2,tcp_connection=$3,recovery_generation=$4,recovery_pending=$5,recovery_request_id=$6,recovery_request_hash=$7,recovery_restore_revision=$1,hysteria2=$8 WHERE singleton`, revision, state.ConnectionInitialized, connection, id, result.Pending, requestID, requestHash, hy); err != nil {
 		return result, sanitized(err)
 	}
 	trafficSQL := trafficRestoreSQL
@@ -217,6 +218,17 @@ func (s *Store) RestoreBackup(ctx context.Context, b DatabaseBackup, intent *Rec
 		return result, node.ErrUnavailable
 	}
 	if !result.Pending {
+		saved, err := decodeConnection(connection)
+		if err != nil {
+			return result, node.ErrInvalid
+		}
+		if saved.Protocol == node.ProtocolAnyTLS {
+			for _, u := range intent.Users {
+				if u.AnyTLSPassword == "" {
+					return result, node.ErrInvalid
+				}
+			}
+		}
 		if err = reconcileRecoveryUsers(ctx, tx, intent, id, revision); err != nil {
 			return result, err
 		}
@@ -231,6 +243,9 @@ func (s *Store) RestoreBackup(ctx context.Context, b DatabaseBackup, intent *Rec
 				return result, err
 			}
 		}
+	}
+	if err = checkIndependentPasswords(ctx, tx); err != nil {
+		return result, err
 	}
 	if _, err = tx.Exec(ctx, `UPDATE node_traffic_state SET accounting_epoch=gen_random_uuid(),accounting_sequence=0,generation='',sequence=0,observed_at=NULL,pruned_before=NULL,reset_count=reset_count+1; DELETE FROM node_traffic_checkpoints`); err != nil {
 		return result, node.ErrUnavailable
@@ -266,8 +281,13 @@ func validateRecoveryIntent(intent *RecoveryIntent) error {
 	seen := map[string]bool{}
 	uuids := map[string]bool{}
 	for _, u := range intent.Users {
+		if u.AnyTLSPassword != "" {
+			if _, err := node.PasswordHash(u.AnyTLSPassword); err != nil {
+				return node.ErrInvalid
+			}
+		}
 		if u.Hysteria2Password != "" {
-			if _, err := node.Hysteria2Hash(u.Hysteria2Password); err != nil {
+			if _, err := node.PasswordHash(u.Hysteria2Password); err != nil {
 				return node.ErrInvalid
 			}
 		}
@@ -285,7 +305,7 @@ func reconcileRecoveryUsers(ctx context.Context, tx pgx.Tx, intent *RecoveryInte
 	// Accesses finite or expiry-latched in the snapshot remain held, even when a
 	// later policy removed the deadline without explicit renewal. Controller intent
 	// may not yet contain the local expiry event and cannot erase that evidence.
-	if _, err := tx.Exec(ctx, "UPDATE node_users SET deleted=true,enabled=false"); err != nil {
+	if _, err := tx.Exec(ctx, "UPDATE node_users SET deleted=true,enabled=false,anytls_password=NULL"); err != nil {
 		return node.ErrUnavailable
 	}
 	trusted := intent.ClockSynchronized && !intent.ControllerUTC.IsZero() && time.Since(intent.ControllerUTC).Abs() <= 120*time.Second
@@ -300,7 +320,7 @@ func reconcileRecoveryUsers(ctx context.Context, tx pgx.Tx, intent *RecoveryInte
 		}
 		hash := ""
 		if u.Hysteria2Password != "" {
-			hash, _ = node.Hysteria2Hash(u.Hysteria2Password)
+			hash, _ = node.PasswordHash(u.Hysteria2Password)
 			if oldHash != "" && (oldUUID == u.UUID) != (hash == oldHash) {
 				return node.ErrConflict
 			}
@@ -343,6 +363,9 @@ func reconcileRecoveryUsers(ctx context.Context, tx pgx.Tx, intent *RecoveryInte
 		}
 		if _, err = tx.Exec(ctx, `INSERT INTO node_user_credentials(uuid,user_name,runtime_name,revoked) VALUES($1,$2,$3,false) ON CONFLICT(uuid) DO UPDATE SET revoked=false WHERE node_user_credentials.user_name=EXCLUDED.user_name`, u.UUID, u.Name, "c_"+hex.EncodeToString(entropy[:])); err != nil {
 			return sanitized(err)
+		}
+		if err := setAnyTLS(ctx, tx, u.Name, u.UUID, u.AnyTLSPassword); err != nil {
+			return err
 		}
 	}
 	if _, err := tx.Exec(ctx, `INSERT INTO node_access_policy_events(revision,name,policy_revision,credential_revision,enforced_at) SELECT expiry_enforced_revision,name,policy_revision,credential_revision,$2 FROM node_users WHERE NOT deleted AND expiry_enforced_revision=$1`, revision, time.Now().UTC()); err != nil {
@@ -416,14 +439,14 @@ func restoreConnection(version int, settings, endpoints json.RawMessage) ([]byte
 	if string(settings) == "null" {
 		return nil, nil
 	}
-	if version >= 9 {
+	if version >= 11 {
 		_, err := decodeConnection(settings)
 		return settings, err
 	}
 	var legacy node.VLESS
 	decoder := json.NewDecoder(bytes.NewReader(settings))
 	decoder.DisallowUnknownFields()
-	if decoder.Decode(&legacy) != nil || legacy.Transport != (node.ConnectionTransport{}) || len(legacy.Users) != 0 {
+	if decoder.Decode(&legacy) != nil || (version < 9) != (legacy.Transport == (node.ConnectionTransport{})) || legacy.Users == nil || len(legacy.Users) != 0 {
 		return nil, node.ErrInvalid
 	}
 	return encodeConnection(&legacy)

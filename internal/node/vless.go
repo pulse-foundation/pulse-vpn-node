@@ -22,8 +22,10 @@ type VLESS struct {
 }
 
 type User struct {
-	Name string `json:"name"`
-	UUID string `json:"uuid"`
+	Name           string `json:"name"`
+	UUID           string `json:"uuid"`
+	AnyTLSPassword string `json:"-"`
+	Activation     int64  `json:"-"`
 }
 type Reality struct {
 	Destination string   `json:"destination"`
@@ -46,7 +48,7 @@ func (v VLESS) Validate() error {
 	names, ids := map[string]bool{}, map[string]bool{}
 	for _, u := range v.Users {
 		id := strings.ToLower(u.UUID)
-		if !namePattern.MatchString(u.Name) || !uuidPattern.MatchString(id) || id == "00000000-0000-0000-0000-000000000000" {
+		if u.AnyTLSPassword != "" || u.Activation < 0 || !namePattern.MatchString(u.Name) || !uuidPattern.MatchString(id) || id == "00000000-0000-0000-0000-000000000000" {
 			return errors.New("invalid VLESS user name or UUID")
 		}
 		if names[u.Name] || ids[id] {
@@ -106,17 +108,4 @@ func dnsName(name string) bool {
 		}
 	}
 	return true
-}
-
-func (v VLESS) Address() string { return net.JoinHostPort(v.Listen, strconv.Itoa(v.Port)) }
-
-func (v VLESS) ProbeAddress() string {
-	host := v.Listen
-	if host == "0.0.0.0" {
-		host = "127.0.0.1"
-	}
-	if host == "::" {
-		host = "::1"
-	}
-	return net.JoinHostPort(host, strconv.Itoa(v.Port))
 }

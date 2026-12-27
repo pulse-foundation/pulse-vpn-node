@@ -145,9 +145,12 @@ available. Create the connection using the latest users revision and an idempote
 ```
 
 The API generates and stores REALITY secrets once. Poll the returned operation and confirm the
-runtime revision before using the descriptor. Only the same idempotency key and request may
-repeat creation. A fresh create on a configured node returns 409. The container port must match
-the deployment's published port mapping.
+runtime revision before using the descriptor. Retrying the same request with the same
+idempotency key returns the original operation. With a new key and the current revision,
+identical RAW settings return HTTP 202 and queue a new operation without replacing the REALITY
+keys or short IDs, provided no XHTTP descriptor exists. Different RAW settings or a saved XHTTP
+descriptor, even if disabled, return HTTP 409. The container port must match the deployment's
+published port mapping.
 The agent's actual management port and the adapter's controller port are rejected with HTTP 400
 before storing any intent or advancing the revision. An unrelated occupied port can still fail
 asynchronously when the reconciler attempts to bind it.

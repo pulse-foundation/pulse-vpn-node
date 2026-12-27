@@ -3,6 +3,7 @@ package main
 
 import (
 	"fmt"
+	"github.com/pulse-foundation/pulse-vpn-node/internal/node"
 	"net/http"
 	"os"
 	"strings"
@@ -25,14 +26,16 @@ func main() {
 		err = backupRelease()
 	case "backup-revoked":
 		err = backupRevoked()
-	case "endpoints-configure":
-		err = configureEndpoints()
-	case "endpoints-live":
-		err = liveEndpoints()
-	case "endpoints-partial":
-		err = partialEndpoints()
-	case "endpoints-persist":
-		err = persistedEndpoints()
+	case "transport-configure":
+		err = configureTransports()
+	case "transport-live":
+		err = liveTransports()
+	case "transport-persist":
+		err = persistedTransport()
+	case "transport-create":
+		err = managedConfigure(xhttp)
+	case "transport-probe":
+		err = probeXHTTP()
 	case "generate":
 		err = generate()
 	case "managed-idle":
@@ -44,7 +47,7 @@ func main() {
 	case "managed-recovered":
 		err = managedCreationResult(true)
 	case "managed-configure":
-		err = managedConfigure()
+		err = managedConfigure(node.TransportInput{Type: "raw"})
 	case "managed-lifecycle":
 		err = managedLifecycle()
 	case "managed-persist":
@@ -91,7 +94,7 @@ func main() {
 		err = fmt.Errorf("unknown fixture command")
 	}
 	if err != nil {
-		if strings.HasPrefix(os.Args[1], "endpoints-") || strings.HasPrefix(os.Args[1], "backup-") || os.Args[1] == "expiry-live" || os.Args[1] == "expiry-persist" || os.Args[1] == "managed-create-failure" || os.Args[1] == "managed-still-failed" || os.Args[1] == "managed-recovered" || os.Args[1] == "managed-configure" || os.Args[1] == "managed-lifecycle" || os.Args[1] == "managed-persist" || os.Args[1] == "telemetry-live" || os.Args[1] == "telemetry-persist" || os.Args[1] == "users-live" || os.Args[1] == "users-persist" || os.Args[1] == "traffic-live" || os.Args[1] == "traffic-persist" {
+		if strings.HasPrefix(os.Args[1], "transport-") || strings.HasPrefix(os.Args[1], "backup-") || os.Args[1] == "expiry-live" || os.Args[1] == "expiry-persist" || os.Args[1] == "managed-create-failure" || os.Args[1] == "managed-still-failed" || os.Args[1] == "managed-recovered" || os.Args[1] == "managed-configure" || os.Args[1] == "managed-lifecycle" || os.Args[1] == "managed-persist" || os.Args[1] == "telemetry-live" || os.Args[1] == "telemetry-persist" || os.Args[1] == "users-live" || os.Args[1] == "users-persist" || os.Args[1] == "traffic-live" || os.Args[1] == "traffic-persist" {
 			fmt.Println("FAIL: " + err.Error())
 		}
 		fmt.Fprintln(os.Stderr, err)

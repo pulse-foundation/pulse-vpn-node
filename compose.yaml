@@ -43,8 +43,6 @@ services:
     ports:
       - "127.0.0.1:${PULSE_NODE_PORT:-18080}:8080"
       - "${PULSE_NODE_VPN_BIND:-0.0.0.0}:${PULSE_NODE_VPN_PORT:-443}:8443"
-      # Optional XHTTP TCP mapping for managed nodes. Check the host port before adding it.
-      # - "${PULSE_NODE_VPN_BIND:-0.0.0.0}:${PULSE_NODE_XHTTP_PORT:-8443}:8444"
     volumes:
       - ${PULSE_NODE_TELEMETRY_DELIVERY_DIR:-./.local/telemetry-delivery}:/run/pulse-telemetry:ro
       # Native Linux host; on Docker Desktop these describe its Linux VM.

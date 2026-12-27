@@ -3,7 +3,7 @@
 Go server agent for Pulse VPN, running a separate pinned Mihomo process. Pulse remains the control
 panel; VPN clients connect directly to this node. This repository is GPLv3.
 
-The complete node provides VLESS + REALITY over raw TCP with Vision and optional XHTTP, live user management,
+The complete node provides VLESS + REALITY over raw TCP with Vision or XHTTP, live user management,
 approximate per-user traffic totals, resource metrics, configured network checks and a 15-minute
 in-memory telemetry buffer. PostgreSQL stores users, operations and traffic totals. Pulse owns
 monitoring history; its importer and dashboards are separate work.
@@ -65,7 +65,7 @@ docker run --rm --network none --read-only --cap-drop ALL \
 ```
 
 The managed node starts healthy with `vpnConfigured: false` and no public VPN listener. Create its
-single raw VLESS/REALITY connection through `PUT /api/v1/connection`, then add users through the
+single VLESS/REALITY connection through `PUT /api/v1/connection`, then add users through the
 [managed API](docs/live-users.md). The default Compose mapping expects internal port 8443. Keys and
 short IDs are generated once and persisted in PostgreSQL when the connection is created. Init does
 not contact a REALITY target or validate its TLS compatibility.
@@ -130,17 +130,17 @@ without root, added capabilities, a writable root filesystem or a Docker socket.
 Use the same files, project name and environment for subsequent `logs`, `up` and `down` commands.
 `down` preserves the database volume; **do not use `down --volumes` for a persistent node**.
 After changing the image, run `up --wait` so migrations precede agent startup. Back up the database
-before upgrades: an older image is not guaranteed to understand a newer schema.
+before upgrades. For schema 8, [withdraw active XHTTP before migration](docs/connections-and-access.md#upgrade-and-restore).
 
 **Existing local installations:** the old files used project name `pulse-vpn-node-local`.
 Keep that name with `-p pulse-vpn-node-local` on every command to reuse its `node_database` volume;
 the new default is `pulse-vpn-node`. Preserve your existing secrets. Initial users seed only an empty
-database; changing `vless.json` does not reset managed users. Endpoint changes use the managed API. See [XHTTP setup and validation](docs/connections-and-access.md).
+database; changing `vless.json` does not reset managed users. Transport changes use the managed API. See [XHTTP setup and validation](docs/connections-and-access.md).
 
 ## Verify
 
 The Go integration package uses the full node plus the single test overlay. It builds the images
-once, then runs sequential subtests: `Compose`, `Init`, `Postgres`, `Lifecycle`, `Reality`, `Endpoints`, `Users`, `Traffic`
+once, then runs sequential subtests: `Compose`, `Init`, `Postgres`, `Lifecycle`, `Reality`, `Transport`, `XHTTPCreate`, `Users`, `Traffic`
 and `Telemetry`. A failed image preparation stops the suite without retrying in later scenarios. Each Docker scenario
 refuses stale resources and cleans up its own project via
 `t.Cleanup`, including failures. No persistent node settings are needed.
@@ -157,7 +157,7 @@ The default, including CI, builds from the current checkout and checks the resul
 throughout the test run. A regression test also verifies that unsafe Compose configuration stops
 both full and individually selected scenarios before runtime preparation.
 
-These cover effective Compose isolation, authentication/lifecycle, simultaneous RAW and XHTTP traffic, live user
+These cover effective Compose isolation, authentication/lifecycle, RAW to XHTTP conversion and rollback, live user
 changes with existing sessions, database outages, persistent traffic totals and telemetry catch-up.
 They establish local compatibility, not filtering resistance or mobile-app behavior.
 

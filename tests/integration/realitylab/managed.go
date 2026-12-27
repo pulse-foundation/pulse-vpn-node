@@ -12,11 +12,6 @@ import (
 	"github.com/pulse-foundation/pulse-vpn-node/internal/node"
 )
 
-type connectionView struct {
-	SchemaVersion int              `json:"schemaVersion"`
-	Connection    *node.Connection `json:"connection"`
-}
-
 func fixtureClient(name string) (map[string]any, map[string]any, error) {
 	raw, err := os.ReadFile(filepath.Join(fixtureDir, name+".json"))
 	if err != nil {
@@ -47,18 +42,25 @@ func fixtureUUID(name string) (string, error) {
 	}
 	return uuid, nil
 }
-func managedConfigure() error {
+func managedConfigure(transport node.TransportInput) error {
 	var status struct {
-		Status     string `json:"status"`
-		Configured bool   `json:"vpnConfigured"`
+		Status       string `json:"status"`
+		Configured   bool   `json:"vpnConfigured"`
+		Capabilities struct {
+			Version    int      `json:"connectionTransportVersion"`
+			Transports []string `json:"connectionTransports"`
+		} `json:"capabilities"`
 	}
 	if err := userAPI("GET", "status", nil, 200, &status); err != nil {
 		return err
 	}
+	if status.Capabilities.Version != 1 || !reflect.DeepEqual(status.Capabilities.Transports, []string{"raw", "xhttp"}) {
+		return errors.New("managed transport capabilities missing")
+	}
 	if status.Status != "ready" || status.Configured {
 		return errors.New("managed node did not start healthy idle")
 	}
-	var view connectionView
+	var view node.ConnectionView
 	if err := userAPI("GET", "connection", nil, 200, &view); err != nil {
 		return err
 	}
@@ -75,7 +77,7 @@ func managedConfigure() error {
 	if err = awaitRevision(s.Revision); err != nil {
 		return err
 	}
-	body := map[string]any{"expectedRevision": s.Revision, "transport": map[string]string{"type": "raw"}, "listenPort": 8443, "reality": map[string]any{"destination": "target:8443", "serverNames": []string{"target.test"}}}
+	body := map[string]any{"expectedRevision": s.Revision, "transport": transport, "listenPort": 8443, "reality": map[string]any{"destination": "target:8443", "serverNames": []string{"target.test"}}}
 	// Reserved ports must be rejected before changing durable intent/revision.
 	for _, port := range []int{8080, 19090} {
 		body["listenPort"] = port
@@ -98,7 +100,7 @@ func managedConfigure() error {
 	if err = userAPI("GET", "connection", nil, 200, &view); err != nil {
 		return err
 	}
-	if view.Connection == nil || view.Connection.ListenPort != 8443 {
+	if view.Connection == nil || view.Connection.ListenPort != 8443 || view.Connection.Transport.Type != transport.Type {
 		return errors.New("applied connection descriptor missing")
 	}
 	body["expectedRevision"] = op.Revision
@@ -127,6 +129,9 @@ func managedConfigure() error {
 		if err = mutateUser(u.name, true, uuid); err != nil {
 			return err
 		}
+	}
+	if transport.Type == "xhttp" {
+		return writeXHTTPClients(view.Connection)
 	}
 	fmt.Println("PASS: idle readiness/null descriptor, live singleton creation, conflicting second create and two users")
 	return nil
@@ -258,7 +263,7 @@ func managedPersist() error {
 	if err = awaitRevision(snapshot.Revision); err != nil {
 		return err
 	}
-	var view, saved connectionView
+	var view, saved node.ConnectionView
 	if err := userAPI("GET", "connection", nil, 200, &view); err != nil {
 		return err
 	}
@@ -266,7 +271,7 @@ func managedPersist() error {
 	if err != nil || json.Unmarshal(raw, &saved) != nil {
 		return errors.New("saved public descriptor unavailable")
 	}
-	if !reflect.DeepEqual(view, saved) {
+	if view.Revision != view.AppliedRevision || !reflect.DeepEqual(view.Connection, saved.Connection) {
 		return errors.New("restart changed connection key or descriptor")
 	}
 	if err = probe(); err != nil {

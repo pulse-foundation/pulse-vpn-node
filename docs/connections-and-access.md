@@ -1,99 +1,98 @@
-# VLESS connection and endpoints
+# VLESS connection and transport
 
-A managed node has one logical VLESS connection, or no connection while idle. RAW TCP with
-REALITY and Vision is mandatory after creation. An administrator may enable a second endpoint
-for XHTTP with REALITY, mode `auto` and no flow. Both listeners run in one pinned Mihomo child.
-Every active user can select either endpoint with the same UUID. New accesses inherit the same
-set. Disablement, rotation, deletion and expiry apply to both. There are no per-endpoint users
-or quotas. Accounting aggregates each tracker by credential identity, including retired identities.
+A managed node has one VLESS listener or starts idle. Choose RAW TCP with REALITY and Vision
+or XHTTP with REALITY and mode `auto`. All users inherit the same transport. Changing it
+preserves the internal address and port, REALITY key pair, destination, short IDs, server names,
+UUIDs, revocations, expiry and traffic totals. Clients need a matching profile after the change.
 
 ## Management contract
 
-Check `capabilities.connectionEndpointsVersion = 1` on authenticated `GET /api/v1/status`.
-Legacy agents expose only the RAW descriptor. `GET /api/v1/connection` still returns verified RAW.
-The [OpenAPI contract](../api/openapi.yaml) defines the managed endpoint resource.
+Check `capabilities.connectionTransportVersion = 1` on authenticated `GET /api/v1/status`.
+Use `capabilities.connectionTransports` (currently `["raw","xhttp"]`) to select a supported type.
+The [OpenAPI contract](../api/openapi.yaml) describes the management routes.
 
-`GET /api/v1/connection/endpoints` returns the desired set and the shared user/connection revision.
-The applied revision refers to verified local application by this process. It starts at zero on
-restart. The response includes `verifiedEndpoints` when the revisions differ or when local recovery
-changes the verified topology at the same revision. When present, use this set for active listeners.
-Only enabled entries are active. An empty array means no listener is verified. An idle response looks like this:
+`GET /api/v1/connection` returns the public descriptor for the verified listener and the
+desired SQL settings. The shared revision includes user edits. The applied revision starts at
+zero on agent startup. An idle managed node can return
 
 ```json
-{"schemaVersion":1,"revision":1,"appliedRevision":1,"endpoints":[]}
+{"schemaVersion":1,"revision":1,"appliedRevision":1,"connection":null,"desiredConnection":null}
 ```
 
-A configured node returns RAW first and includes XHTTP once created, even when disabled.
-Illustrative public values:
+A configured node returns descriptors such as
 
 ```json
 {
-  "schemaVersion": 1,
-  "revision": 8,
-  "appliedRevision": 8,
-  "endpoints": [
-    {
-      "id": "raw", "enabled": true, "protocol": "vless", "listenPort": 8443,
-      "transport": {"type":"raw","flow":"xtls-rprx-vision"},
-      "reality": {"publicKey":"<raw-public-key>","shortIds":["aabbccdd"],"serverNames":["target.example"]}
-    },
-    {
-      "id": "xhttp", "enabled": true, "protocol": "vless", "listenPort": 8444,
-      "transport": {"type":"xhttp","mode":"auto","path":"/example/"},
-      "reality": {"publicKey":"<xhttp-public-key>","shortIds":["11223344"],"serverNames":["target.example"]}
-    }
-  ]
+  "protocol": "vless",
+  "listenPort": 8443,
+  "transport": {"type":"xhttp","mode":"auto","path":"/pulse/"},
+  "reality": {"publicKey":"<public-key>","shortIds":["aabbccdd"],"serverNames":["target.example"]}
 }
 ```
 
-For `PUT /api/v1/connection`, a fresh key and the current revision can reassert identical RAW
-settings while no XHTTP descriptor exists. This queues a new operation and preserves the REALITY
-keys and short IDs. A different configuration or any saved XHTTP descriptor, including a disabled
-one, returns 409. An exact retry of either PUT returns the original operation even if the port has
-since become reserved. The port check applies to new RAW creates and XHTTP activations.
+RAW reports `{"type":"raw","flow":"xtls-rprx-vision"}`. File-only nodes return both
+descriptors from the startup configuration with zero revisions. Managed nodes can report
+a different desired transport during a pending or failed change. An uncertain reload
+returns `connection: null` until the writer verifies a listener. Check both descriptors and
+the revisions before using a profile. No descriptor exposes private material or users.
 
-Send `PUT /api/v1/connection/endpoints/xhttp` with the current revision, bearer authorization
-and a fresh `Idempotency-Key`. For example:
+## Create or change the transport
+
+Send `PUT /api/v1/connection` with the current revision, bearer authorization and a fresh
+`Idempotency-Key`. To create XHTTP directly, send
 
 ```json
-{"expectedRevision":8,"enabled":false,"listenPort":8444,"transport":{"type":"xhttp","mode":"auto","path":"/example/"}}
+{
+  "expectedRevision": 1,
+  "transport": {"type":"xhttp","mode":"auto","path":"/pulse/"},
+  "listenPort": 8443,
+  "reality": {"destination":"target.example:443","serverNames":["target.example"]}
+}
 ```
 
-The first enable generates a separate X25519 key and short ID. XHTTP inherits the RAW listen
-address, destination and server names. The path consists of slash-delimited letters, digits,
-hyphens or underscores with leading and trailing slashes, at most 128 characters. Port conflicts
-with RAW, management or controller and unknown settings return 400. A stale revision, a reused
-key with a changed request, missing RAW, disabling an absent endpoint or changing an enabled
-endpoint's port/path returns 409. Disable with the saved settings and wait for application before changing settings or enabling again. A port now reserved for management can still be withdrawn. Keep the
-same key and request for a retry. The response is the original operation, even after later edits.
+For RAW creation use `{"type":"raw"}`. An identical reassertion with a fresh key and the
+current revision queues an operation and preserves the REALITY material. Different settings
+require an explicit transport change. Use `PUT /api/v1/connection/transport` with
 
-A 202 response acknowledges durable intent. Poll its `Location` and compare the endpoint set and
-revisions before using the public settings. A port occupied by another process can produce a
-failed operation while RAW continues serving. The writer retries the latest intent. If a reload
-fails, recovery uses the current users and verifies listener ownership. Never use a previous
-configuration file to restore revoked credentials.
+```json
+{"expectedRevision":8,"transport":{"type":"xhttp","mode":"auto","path":"/pulse/"}}
+```
 
-## Deployment and recovery
+To roll back, fetch the latest revision and send the same route with `{"type":"raw"}` and a
+new key. The writer uses the latest users, including any intervening revocations. The XHTTP
+path consists of slash-delimited letters, digits, hyphens or underscores with leading and
+trailing slashes, at most 128 characters. Unknown settings, invalid transports and reserved
+ports return 400. A stale revision, a reused key with a changed request, different singleton
+creation settings, conversion before creation or pending recovery returns 409. Keep the
+same key and payload for an exact retry to recover the original operation.
 
-The default [Compose configuration](../compose.yaml) publishes only RAW. For an explicit XHTTP
-deployment, reserve a separate TCP host port and add the commented mapping for container TCP 8444
-to the node service. For example, public 443 maps to internal 8443 and public 8443 maps to internal
-8444. Check host and container conflicts separately. XUDP uses the TCP transport. Keep management
-on loopback and PostgreSQL and the core controller private. Recreating the container can interrupt
-RAW sessions. The agent cannot change host ports or firewall rules.
+A 202 acknowledges durable intent. Poll its `Location` and compare the descriptors and
+revisions. The writer retries failed intent without selecting another transport. If a candidate
+fails before reload, the previous verified listener can still serve. After an ambiguous reload
+the agent reports uncertainty and retries the latest snapshot.
 
-Test each published endpoint independently with a compatible client and a real transfer before
-distributing profiles. Controller success and port ownership only establish local application.
-To withdraw XHTTP, stop distributing the profile, disable XHTTP, verify the operation and RAW
-connectivity, then remove its mapping. The adapter rejects new flows and repeatedly closes XHTTP
-trackers by listener name and connection ID. A pooled parent may outlive an empty tracker sample. Each activation gets a distinct internal listener name. Only current names and active users can start flows, including after re-enable.
-Check existing and new streams with the deployed client. A maintenance restart also ends all RAW
-sessions. The [local lab](live-users.md) uses pinned Mihomo v1.19.35, isolated targets and synthetic users.
+## Deployment and verification
 
-Migration 008 wraps the existing RAW settings in `node_user_state.connection_endpoints` without
-changing the user ledger or keys. SQL remains authoritative after the first startup-file import.
-The previous column is removed so old agents cannot silently load partial topology. Schema 8
-backups include both sets of private keys, even for disabled XHTTP. Protect backups as secrets.
-Restore only to a fresh database and validate the expected topology and current revocations before
-publishing ports. A schema 6 or 7 backup represents RAW only. Disabling XHTTP is the normal
-feature rollback. Reverting the database or image requires a separate compatible recovery.
+[Compose](../compose.yaml) publishes TCP 443 to internal TCP 8443 for either transport.
+XUDP uses the same TCP connection. Keep management on loopback and PostgreSQL and the
+controller private. The agent cannot change host ports or firewall rules.
+
+Plan for interruption during conversion. The adapter validates the candidate, withdraws
+the previous listener and verifies port release before binding the new listener in the same Mihomo process. A new activation gets a distinct listener name. Rules allow
+flows only from that activation and active identities. Listener verification and session cleanup progress independently. Repeated sweeps close retired trackers by
+listener name and connection ID. Pooled parents may outlive an empty tracker sample. Test a real
+transfer with the new profile and rejection of the old one before distributing profiles. Local
+verification establishes listener ownership and reachability inside the container. The
+[local lab](live-users.md) uses pinned Mihomo v1.19.35 and synthetic users.
+
+## Upgrade and restore
+
+Migration 009 replaces the schema 8 wrapper with `node_user_state.vless_connection`.
+For experimental schema 8, disable XHTTP using the old agent and verify withdrawal before
+upgrading. Migration and restore reject an active XHTTP descriptor. An absent or disabled
+descriptor preserves RAW and drops the unused XHTTP material. Schema 7 upgrades through
+008 and 009 without changing the user ledger or RAW keys.
+
+Logical backups use format 1, schema 9 and retain the external field `state.connection_settings`. They include the active connection secrets. Protect
+them as secrets and restore to a fresh migrated database. Schemas 6 and 7 restore as RAW.
+Verify the expected transport and current access policy before publishing the listener.

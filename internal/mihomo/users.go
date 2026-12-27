@@ -8,7 +8,6 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
-	"slices"
 	"strconv"
 	"time"
 
@@ -23,12 +22,6 @@ func copyVLESS(v *node.VLESS) *node.VLESS {
 	copy.Users = append([]node.User(nil), v.Users...)
 	copy.Reality.ShortIDs = append([]string(nil), v.Reality.ShortIDs...)
 	copy.Reality.ServerNames = append([]string(nil), v.Reality.ServerNames...)
-	if x := v.XHTTP; x != nil {
-		clone := *x
-		clone.Reality.ShortIDs = slices.Clone(x.Reality.ShortIDs)
-		clone.Reality.ServerNames = slices.Clone(x.Reality.ServerNames)
-		copy.XHTTP = &clone
-	}
 	return &copy
 }
 
@@ -75,12 +68,11 @@ func (p *Process) ReservedPorts() []int {
 	return []int{n}
 }
 
-// VerifiedConnection reports local topology even when the complete desired
-// revision failed and recovery restored only RAW.
+// VerifiedConnection returns only known serving settings after a failed apply.
 func (p *Process) VerifiedConnection() *node.VLESS {
 	p.stateMu.RLock()
 	defer p.stateMu.RUnlock()
-	if p.uncertain {
+	if p.uncertain || p.lifetime.Err() != nil {
 		return nil
 	}
 	v := copyVLESS(p.startupVLESS)
@@ -106,76 +98,47 @@ func (p *Process) ApplyState(ctx context.Context, candidate *node.VLESS) error {
 	if candidate != nil && candidate.Validate() != nil {
 		return errors.New("invalid live configuration")
 	}
-	owned, err := p.listenerOwnership(ctx, previous, uncertain)
-	if err != nil {
-		return err
+	if previous != nil && (candidate == nil || previous.Port != candidate.Port || previous.Listen != candidate.Listen) {
+		return errors.New("cannot change the VLESS listen address")
 	}
-	err = p.reload(ctx, candidate, previous, owned)
-	if err == nil || candidate == nil || candidate.XHTTP == nil {
-		return err
-	}
-	// A failed topology change must never restore obsolete credentials.
-	p.stateMu.RLock()
-	uncertain = p.uncertain
-	p.stateMu.RUnlock()
-	if !uncertain && previous != nil && slices.Equal(previous.Users, candidate.Users) && candidate.XHTTP.Enabled {
-		return err
-	}
-	owned, recoveryErr := p.listenerOwnership(ctx, previous, uncertain)
-	if recoveryErr != nil {
-		return errors.New("core reload and recovery failed")
-	}
-	fallback := copyVLESS(previous)
-	if fallback == nil {
-		fallback = copyVLESS(candidate)
-		fallback.XHTTP = nil
-	}
-	// A previously working XHTTP socket can be lost during a user reload.
-	// Keep its disabled descriptor so pooled parents are denied and swept.
-	lostXHTTP := uncertain && fallback.XHTTP != nil && fallback.XHTTP.Enabled &&
-		owned[fallback.Port] && !owned[fallback.XHTTP.ListenPort]
-	if fallback.XHTTP == nil || !candidate.XHTTP.Enabled || lostXHTTP {
-		disabled := *candidate.XHTTP
-		disabled.Enabled = false
-		fallback.XHTTP = &disabled
-	}
-	fallback.Users = candidate.Users
-	if p.reload(ctx, fallback, previous, owned) != nil {
-		return errors.New("core reload and recovery failed")
-	}
-	return err
+	return p.reload(ctx, candidate, previous, uncertain)
 }
 
-func (p *Process) activationName(candidate, previous *node.VLESS) string {
-	if candidate == nil || candidate.XHTTP == nil || !candidate.XHTTP.Enabled {
+func (p *Process) activationName(candidate, previous *node.VLESS, uncertain bool) string {
+	if candidate == nil {
 		return ""
 	}
-	if p.xhttpName != "" && previous != nil && previous.XHTTP != nil && previous.XHTTP.Enabled && previous.XHTTP.ListenPort == candidate.XHTTP.ListenPort && previous.XHTTP.Transport == candidate.XHTTP.Transport {
-		return p.xhttpName
+	if !uncertain && previous != nil && previous.EffectiveTransport() == candidate.EffectiveTransport() {
+		return p.listenerName
 	}
-	p.xhttpEpoch++
-	return xhttpPrefix + strconv.FormatUint(p.xhttpEpoch, 10)
+	p.epoch++
+	return listenerPrefix + strconv.FormatUint(p.epoch, 10)
 }
 
-// After an ambiguous reload only the child's current sockets can establish
-// ownership. Use that same observation for recovery selection and preflight.
-func (p *Process) listenerOwnership(ctx context.Context, previous *node.VLESS, uncertain bool) (map[int]bool, error) {
-	if uncertain {
-		return ownedListeners(ctx, p.cmd.Process.Pid)
+func (p *Process) reload(ctx context.Context, candidate, previous *node.VLESS, uncertain bool) error {
+	var before string
+	if candidate != nil {
+		var err error
+		before, err = listenerInode(ctx, p.cmd.Process.Pid, candidate.Port)
+		if err != nil {
+			return err
+		}
 	}
-	owned := map[int]bool{}
-	for _, l := range activeListeners(previous) {
-		owned[l.Port] = true
+	if before == "" && (previous != nil || uncertain) {
+		p.retiredThrough = p.epoch
+		// The last verified listener is gone. Even a failed preflight must not
+		// publish it again as active.
+		p.stateMu.Lock()
+		p.uncertain = true
+		p.stateMu.Unlock()
+		uncertain = true
 	}
-	return owned, nil
-}
-
-func (p *Process) reload(ctx context.Context, candidate, previous *node.VLESS, owned map[int]bool) error {
-	if err := preflight(candidate, p.ReservedPorts()[0], owned); err != nil {
+	if err := preflight(candidate, p.ReservedPorts()[0], before != ""); err != nil {
 		return err
 	}
-	xhttpName := p.activationName(candidate, previous)
-	data, err := render(p.controllerAddress, p.controller.secret, candidate, xhttpName)
+	priorEpoch := p.epoch
+	name := p.activationName(candidate, previous, uncertain)
+	data, err := render(p.controllerAddress, p.controller.secret, candidate, name)
 	if err != nil {
 		return errors.New("invalid live user configuration")
 	}
@@ -200,37 +163,21 @@ func (p *Process) reload(ctx context.Context, candidate, previous *node.VLESS, o
 	}
 	p.stateMu.Lock()
 	p.uncertain = true
-	for _, l := range activeListeners(previous) {
-		p.touched[l.Port] = true
-	}
-	for _, l := range activeListeners(candidate) {
-		p.touched[l.Port] = true
-	}
 	p.stateMu.Unlock()
+	// Mihomo binds new inbound names before removing retired ones. A
+	// same-port replacement must withdraw the old listener first, after
+	// candidate validation. Keep both calls inside the same writer operation.
+	if before != "" && name != p.listenerName {
+		if err := p.withdrawListener(ctx, candidate.Port); err != nil {
+			return err
+		}
+		p.retiredThrough = priorEpoch
+	}
 	if err := p.controller.Apply(ctx, data); err != nil {
 		return err
 	}
 	if _, err := p.readySettings(ctx, candidate); err != nil {
 		return errors.New("core reload postconditions failed")
-	}
-	for _, l := range activeListeners(candidate) {
-		delete(p.touched, l.Port)
-	}
-	if len(p.touched) > 0 {
-		ports, err := ownedListeners(ctx, p.cmd.Process.Pid)
-		if err != nil {
-			return err
-		}
-		for port := range p.touched {
-			if ports[port] {
-				return errors.New("withdrawn VLESS listener still open")
-			}
-		}
-	}
-	if candidate != nil && candidate.XHTTP != nil && !candidate.XHTTP.Enabled {
-		if _, err := p.controller.sweep(ctx, nil, true, ""); err != nil {
-			return err
-		}
 	}
 	if ctx.Err() != nil || p.lifetime.Err() != nil {
 		return errors.New("core operation cancelled")
@@ -240,10 +187,24 @@ func (p *Process) reload(ctx context.Context, candidate, previous *node.VLESS, o
 	}
 	p.stateMu.Lock()
 	p.startupVLESS = copyVLESS(candidate)
-	p.xhttpName = xhttpName
+	p.listenerName = name
 	p.uncertain = false
-	clear(p.touched)
 	p.stateMu.Unlock()
+	return nil
+}
+
+func (p *Process) withdrawListener(ctx context.Context, port int) error {
+	idle, err := render(p.controllerAddress, p.controller.secret, nil, "")
+	if err != nil {
+		return errors.New("cannot render idle configuration")
+	}
+	if err = p.controller.Apply(ctx, idle); err != nil {
+		return err
+	}
+	inode, err := listenerInode(ctx, p.cmd.Process.Pid, port)
+	if err != nil || inode != "" {
+		return errors.New("VLESS listener withdrawal unverified")
+	}
 	return nil
 }
 
@@ -255,8 +216,7 @@ func (p *Process) SweepRevoked(ctx context.Context, names []string) (int, error)
 		return 0, err
 	}
 	defer release()
-	v := p.startupVLESS
-	return p.controller.sweep(ctx, names, v != nil && v.XHTTP != nil, p.xhttpName)
+	return p.controller.sweep(ctx, names, p.retiredThrough)
 }
 
 var _ node.UserRuntime = (*Process)(nil)

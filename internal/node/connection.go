@@ -5,7 +5,9 @@ import (
 	"crypto/rand"
 	"encoding/base64"
 	"encoding/hex"
+	"encoding/json"
 	"errors"
+	"regexp"
 )
 
 // Connection is the public, credential-free description of a verified listener.
@@ -41,7 +43,7 @@ func DescribeConnection(v *VLESS) (*Connection, error) {
 		return nil, err
 	}
 	return &Connection{
-		Protocol: "vless", Transport: ConnectionTransport{Type: "raw", Flow: VisionFlow}, ListenPort: v.Port,
+		Protocol: "vless", Transport: v.EffectiveTransport(), ListenPort: v.Port,
 		Reality: ConnectionReality{PublicKey: public, ShortIDs: append([]string(nil), v.Reality.ShortIDs...), ServerNames: append([]string(nil), v.Reality.ServerNames...)},
 	}, nil
 }
@@ -58,29 +60,91 @@ func (r Reality) publicKey() (string, error) {
 	return base64.RawURLEncoding.EncodeToString(key.PublicKey().Bytes()), nil
 }
 
-// ConnectionChange initializes RAW or reasserts identical RAW-only settings.
+const (
+	ConnectionTransportVersion = 1
+	TransportRAW               = "raw"
+	TransportXHTTP             = "xhttp"
+)
+
+func SupportedTransports() []string {
+	return []string{TransportRAW, TransportXHTTP}
+}
+
+var pathPattern = regexp.MustCompile(`^/([a-zA-Z0-9_-]+/)+$`)
+
+// TransportInput excludes client-controlled flow and arbitrary core settings.
+type TransportInput struct {
+	Type string `json:"type"`
+	Mode string `json:"mode,omitempty"`
+	Path string `json:"path,omitempty"`
+}
+
+// Keep the RAW request shape strict even when a caller sends empty XHTTP
+// fields. Their presence would otherwise disappear from the idempotency hash.
+func (input *TransportInput) UnmarshalJSON(data []byte) error {
+	var fields map[string]string
+	if err := json.Unmarshal(data, &fields); err != nil {
+		return ErrInvalid
+	}
+	*input = TransportInput{Type: fields["type"], Mode: fields["mode"], Path: fields["path"]}
+	switch input.Type {
+	case TransportRAW:
+		if len(fields) != 1 {
+			return ErrInvalid
+		}
+	case TransportXHTTP:
+		if len(fields) != 3 {
+			return ErrInvalid
+		}
+	default:
+		return ErrInvalid
+	}
+	_, err := input.Settings()
+	return err
+}
+
+func (input TransportInput) Settings() (ConnectionTransport, error) {
+	switch input.Type {
+	case TransportRAW:
+		if input.Mode == "" && input.Path == "" {
+			return ConnectionTransport{Type: TransportRAW, Flow: VisionFlow}, nil
+		}
+	case TransportXHTTP:
+		if input.Mode == "auto" && len(input.Path) <= 128 && pathPattern.MatchString(input.Path) {
+			return ConnectionTransport{Type: TransportXHTTP, Mode: input.Mode, Path: input.Path}, nil
+		}
+	}
+	return ConnectionTransport{}, ErrInvalid
+}
+
+type TransportChange struct {
+	Key              string         `json:"-"`
+	ExpectedRevision int64          `json:"expectedRevision"`
+	Transport        TransportInput `json:"transport"`
+}
+
+// ConnectionChange creates or reasserts the singleton with identical settings.
 type ConnectionChange struct {
-	Key              string `json:"-"`
-	ExpectedRevision int64  `json:"expectedRevision"`
-	Transport        struct {
-		Type string `json:"type"`
-	} `json:"transport"`
-	ListenPort int `json:"listenPort"`
-	Reality    struct {
+	Key              string         `json:"-"`
+	ExpectedRevision int64          `json:"expectedRevision"`
+	Transport        TransportInput `json:"transport"`
+	ListenPort       int            `json:"listenPort"`
+	Reality          struct {
 		Destination string   `json:"destination"`
 		ServerNames []string `json:"serverNames"`
 	} `json:"reality"`
 }
 
 func (c ConnectionChange) NewSettings() (*VLESS, error) {
-	if c.Transport.Type != "raw" {
-		return nil, ErrInvalid
+	transport, err := c.Transport.Settings()
+	if err != nil {
+		return nil, err
 	}
 	reality, err := newReality(c.Reality.Destination, c.Reality.ServerNames)
 	if err != nil {
 		return nil, err
 	}
-	v := &VLESS{Listen: "0.0.0.0", Port: c.ListenPort, Users: []User{}, Reality: reality}
+	v := &VLESS{Transport: transport, Listen: "0.0.0.0", Port: c.ListenPort, Users: []User{}, Reality: reality}
 	if v.Validate() != nil {
 		return nil, ErrInvalid
 	}

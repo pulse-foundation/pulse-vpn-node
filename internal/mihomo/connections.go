@@ -8,6 +8,8 @@ import (
 	"io"
 	"net/http"
 	"regexp"
+	"strconv"
+	"strings"
 )
 
 const maxSnapshotBytes = 8 << 20
@@ -15,7 +17,7 @@ const maxSnapshotConnections = 16384
 const maxSweepDeletes = 128
 
 var connectionIDPattern = regexp.MustCompile(`^[a-zA-Z0-9_-]{1,128}$`)
-var xhttpPattern = regexp.MustCompile(`^` + xhttpPrefix + `[1-9][0-9]*$`)
+var listenerPattern = regexp.MustCompile(`^` + listenerPrefix + `[1-9][0-9]*$`)
 var inboundUserPattern = regexp.MustCompile(`^[a-zA-Z0-9_-]{1,64}$`)
 
 type trackedConnection struct {
@@ -30,11 +32,11 @@ type trackedConnection struct {
 }
 
 func (c *Controller) SweepRevoked(ctx context.Context, names []string) (int, error) {
-	return c.sweep(ctx, names, false, "")
+	return c.sweep(ctx, names, 0)
 }
 
-func (c *Controller) sweep(ctx context.Context, names []string, trackXHTTP bool, activeName string) (int, error) {
-	if len(names) == 0 && !trackXHTTP {
+func (c *Controller) sweep(ctx context.Context, names []string, retiredThrough uint64) (int, error) {
+	if len(names) == 0 && retiredThrough == 0 {
 		return 0, nil
 	}
 	revoked := make(map[string]bool, len(names))
@@ -48,16 +50,24 @@ func (c *Controller) sweep(ctx context.Context, names []string, trackXHTTP bool,
 	if err != nil {
 		return 0, err
 	}
-	if trackXHTTP {
+	// Validate the full snapshot before closing anything. A newer activation
+	// can already be serving, even when the previous reload was ambiguous.
+	retired := make(map[string]bool)
+	if retiredThrough != 0 {
 		for _, conn := range connections {
-			if conn.Metadata.InboundName != rawName && !xhttpPattern.MatchString(conn.Metadata.InboundName) {
+			name := conn.Metadata.InboundName
+			epoch, err := strconv.ParseUint(strings.TrimPrefix(name, listenerPrefix), 10, 64)
+			if err != nil || !listenerPattern.MatchString(name) {
 				return 0, errors.New("unverified inbound listener identity")
+			}
+			if epoch <= retiredThrough {
+				retired[conn.ID] = true
 			}
 		}
 	}
 	closed := 0
 	for _, conn := range connections {
-		if !revoked[*conn.Metadata.InboundUser] && !(trackXHTTP && conn.Metadata.InboundName != rawName && conn.Metadata.InboundName != activeName) {
+		if !revoked[*conn.Metadata.InboundUser] && !retired[conn.ID] {
 			continue
 		}
 		if closed == maxSweepDeletes {

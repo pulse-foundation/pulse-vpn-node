@@ -159,13 +159,6 @@ func TestTrafficActivityRestorePreviousSchema(t *testing.T) {
 	}
 	// Version 6 differs only by the absent nullable activity column.
 	backup.SchemaVersion = 6
-	var state map[string]json.RawMessage
-	if json.Unmarshal(backup.State, &state) != nil {
-		t.Fatal("invalid fixture")
-	}
-	state["connection_settings"] = state["connection_endpoints"]
-	delete(state, "connection_endpoints")
-	backup.State, _ = json.Marshal(state)
 	backup.TrafficTotals = json.RawMessage(`[{"user_name":"alice","upload_bytes":100,"download_bytes":200}]`)
 	target, _ := testStore(t)
 	if _, err = target.RestoreBackup(ctx, backup, nil); err != nil {
@@ -173,7 +166,7 @@ func TestTrafficActivityRestorePreviousSchema(t *testing.T) {
 	}
 	assertTraffic(t, target, 100, 200, 1, 0) // restore starts a new accounting baseline
 	assertActivity(t, target, "")
-	for _, version := range []int{5, 9} {
+	for _, version := range []int{5, 10} {
 		backup.SchemaVersion = version
 		if _, err = target.RestoreBackup(ctx, backup, nil); err == nil {
 			t.Fatalf("unsupported backup schema %d accepted", version)

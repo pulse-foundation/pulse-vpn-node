@@ -26,8 +26,8 @@ Follow the checkout and current user request. Keep documentation-only work free 
   Durable VPN traffic totals/checkpoints remain local; they are distinct from monitoring history.
 - A change to one user's access must not routinely restart the core or disconnect other users.
 - Follow [connection rules](docs/connections-and-access.md): one logical VLESS connection per Node
-  with mandatory RAW and optional XHTTP for all accesses. Keep one credential and accounting identity
-  per access. Reject arbitrary core settings, per-user transports and lossy legacy writes.
+  with one active transport (RAW or XHTTP) for all accesses. Keep one credential and accounting identity
+  per access. Reject arbitrary core settings, per-user transports and implicit transport changes.
 - A local change does not authorize production deployment, probing live VPSs, or publishing releases.
 
 ## Read only the relevant guidance

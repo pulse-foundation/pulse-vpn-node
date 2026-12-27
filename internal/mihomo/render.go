@@ -2,12 +2,12 @@ package mihomo
 
 import (
 	"encoding/json"
+	"errors"
 
 	"github.com/pulse-foundation/pulse-vpn-node/internal/node"
 )
 
-const rawName = "pulse-vless"
-const xhttpPrefix = "pulse-vless-xhttp-"
+const listenerPrefix = "pulse-vless-"
 
 func listenerConfig(name, listen string, port int, reality node.Reality, users []map[string]string) map[string]any {
 	return map[string]any{
@@ -21,35 +21,35 @@ func listenerConfig(name, listen string, port int, reality node.Reality, users [
 }
 
 // render is deterministic and has no I/O. JSON is accepted by Mihomo's YAML reader.
-func render(address, secret string, vpn *node.VLESS, xhttpName string) ([]byte, error) {
+func render(address, secret string, vpn *node.VLESS, name string) ([]byte, error) {
 	listeners := []any{}
 	rules := []string{}
 	if vpn != nil {
 		if err := vpn.Validate(); err != nil {
 			return nil, err
 		}
-		raw := make([]map[string]string, 0, len(vpn.Users))
-		xhttp := make([]map[string]string, 0, len(vpn.Users))
-		// Pooled XHTTP parents can outlive a listener. Only the current
-		// activation and RAW may authorize flows for a valid identity.
+		transport := vpn.EffectiveTransport()
+		users := make([]map[string]string, 0, len(vpn.Users))
+		// Pooled parents can outlive a listener. Accept flows only from the
+		// current activation, including after switching back to the same transport.
 		for _, u := range vpn.Users {
-			if vpn.XHTTP == nil {
-				rules = append(rules, "IN-USER,"+u.Name+",DIRECT")
-			} else {
-				rules = append(rules, "AND,((IN-NAME,"+rawName+"),(IN-USER,"+u.Name+")),DIRECT")
-				if vpn.XHTTP.Enabled {
-					rules = append(rules, "AND,((IN-NAME,"+xhttpName+"),(IN-USER,"+u.Name+")),DIRECT")
-				}
+			rules = append(rules, "AND,((IN-NAME,"+name+"),(IN-USER,"+u.Name+")),DIRECT")
+			user := map[string]string{"username": u.Name, "uuid": u.UUID}
+			if transport.Type == node.TransportRAW {
+				user["flow"] = transport.Flow
 			}
-			raw = append(raw, map[string]string{"username": u.Name, "uuid": u.UUID, "flow": node.VisionFlow})
-			xhttp = append(xhttp, map[string]string{"username": u.Name, "uuid": u.UUID})
+			users = append(users, user)
 		}
-		listeners = append(listeners, listenerConfig(rawName, vpn.Listen, vpn.Port, vpn.Reality, raw))
-		if x := vpn.XHTTP; x != nil && x.Enabled {
-			config := listenerConfig(xhttpName, vpn.Listen, x.ListenPort, x.Reality, xhttp)
-			config["xhttp-config"] = map[string]string{"mode": x.Transport.Mode, "path": x.Transport.Path}
-			listeners = append(listeners, config)
+		config := listenerConfig(name, vpn.Listen, vpn.Port, vpn.Reality, users)
+		switch transport.Type {
+		case node.TransportRAW:
+		// Vision is configured per user.
+		case node.TransportXHTTP:
+			config["xhttp-config"] = map[string]string{"mode": transport.Mode, "path": transport.Path}
+		default:
+			return nil, errors.New("unsupported VLESS transport")
 		}
+		listeners = append(listeners, config)
 	}
 	rules = append(rules, "MATCH,REJECT")
 	return json.Marshal(map[string]any{

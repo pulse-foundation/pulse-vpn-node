@@ -63,7 +63,17 @@ func Open(ctx context.Context, dsn string) (*Store, error) {
 }
 func (s *Store) Close() { s.pool.Close() }
 
-var schemaMigrationFiles = []string{"migrations/001_users.sql", "migrations/002_traffic.sql", "migrations/003_node_lifecycle.sql", "migrations/004_access_policy.sql", "migrations/005_traffic_accounting.sql", "migrations/006_recovery_holds.sql", "migrations/007_last_activity.sql", "migrations/008_connection_endpoints.sql"}
+var schemaMigrationFiles = []string{
+	"migrations/001_users.sql",
+	"migrations/002_traffic.sql",
+	"migrations/003_node_lifecycle.sql",
+	"migrations/004_access_policy.sql",
+	"migrations/005_traffic_accounting.sql",
+	"migrations/006_recovery_holds.sql",
+	"migrations/007_last_activity.sql",
+	"migrations/008_connection_endpoints.sql",
+	"migrations/009_connection_transport.sql",
+}
 
 // Migrate applies reviewed embedded SQL atomically and records its checksum.
 // Existing migration contents cannot change silently, and a newer schema is
@@ -116,6 +126,10 @@ func (s *Store) Migrate(ctx context.Context) error {
 			continue
 		}
 		if _, err = tx.Exec(ctx, string(sql)); err != nil {
+			var pgErr *pgconn.PgError
+			if errors.As(err, &pgErr) && pgErr.Code == "P0001" && file == "migrations/009_connection_transport.sql" {
+				return errors.New("disable XHTTP on schema 8 before migrating to a single transport")
+			}
 			return node.ErrUnavailable
 		}
 		if _, err = tx.Exec(ctx, "INSERT INTO node_schema_migrations(version,checksum) VALUES($1,$2)", i+1, sum[:]); err != nil {
@@ -157,14 +171,14 @@ func snapshot(ctx context.Context, tx pgx.Tx, revision int64) (node.UserSnapshot
 	result := node.UserSnapshot{Revision: revision, Users: []node.ManagedUser{}}
 	var settings []byte
 	var recovery node.RecoveryStatus
-	if err := tx.QueryRow(ctx, "SELECT connection_initialized,connection_endpoints,COALESCE(recovery_generation::text,''),recovery_pending,COALESCE(recovery_request_id::text,''),recovery_restore_revision FROM node_user_state WHERE singleton").Scan(&result.Managed, &settings, &recovery.Generation, &recovery.Pending, &recovery.RequestID, &recovery.RestoreRevision); err != nil {
+	if err := tx.QueryRow(ctx, "SELECT connection_initialized,vless_connection,COALESCE(recovery_generation::text,''),recovery_pending,COALESCE(recovery_request_id::text,''),recovery_restore_revision FROM node_user_state WHERE singleton").Scan(&result.Managed, &settings, &recovery.Generation, &recovery.Pending, &recovery.RequestID, &recovery.RestoreRevision); err != nil {
 		return result, node.ErrUnavailable
 	}
 	if recovery.Generation != "" {
 		result.Recovery = &recovery
 	}
 	var err error
-	result.Connection, err = decodeEndpoints(settings)
+	result.Connection, err = decodeConnection(settings)
 	if err != nil {
 		return result, err
 	}
@@ -343,7 +357,7 @@ func (s *Store) Change(ctx context.Context, c node.UserChange) (node.Operation, 
 	// A user intent cannot be verified applied without a connection. Idle nodes
 	// expose reads/revisions so callers can create the singleton first.
 	var idle bool
-	if err = tx.QueryRow(ctx, "SELECT connection_initialized AND connection_endpoints IS NULL FROM node_user_state WHERE singleton").Scan(&idle); err != nil {
+	if err = tx.QueryRow(ctx, "SELECT connection_initialized AND vless_connection IS NULL FROM node_user_state WHERE singleton").Scan(&idle); err != nil {
 		return node.Operation{}, node.ErrUnavailable
 	}
 	if idle {

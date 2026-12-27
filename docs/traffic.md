@@ -50,9 +50,9 @@ from old totals or checkpoints. Apply migrations through the normal managed Comp
 The date is committed atomically with traffic totals and survives core/container restart, checkpoint
 pruning, credential rotation and disabling access. Like totals, a deleted identity's date remains
 hidden and is retained if that stable name is recreated. Backward clock changes never lower it.
-Logical backups use schema 8. Schema 6 and 7 backups retain their RAW connection on restore.
-Schema 6 has unknown activity. Older Node versions cannot restore schema 8 backups or operate on
-the upgraded database. RAW and XHTTP trackers contribute once to the same user's totals.
+Logical backups use schema 9. Schema 6 and 7 backups retain their RAW connection on restore.
+Schema 6 has unknown activity. Older Node versions cannot restore schema 9 backups or operate on
+the upgraded database. Transport changes retain the same user totals and accounting epoch.
 
 The same user field is included in the heartbeat's `trafficSnapshot` sent to Pulse. The panel must
 ingest and display it; Node does not add UI. Treat it as approximate observed activity: background

@@ -42,11 +42,11 @@ func (s *Store) InitializeManaged(ctx context.Context, seed *node.VLESS) (node.U
 		return node.UserSnapshot{}, node.ErrUnavailable
 	}
 	if !imported {
-		raw, err := encodeEndpoints(seed)
+		raw, err := encodeConnection(seed)
 		if err != nil {
 			return node.UserSnapshot{}, node.ErrInvalid
 		}
-		if _, err = tx.Exec(ctx, "UPDATE node_user_state SET connection_initialized=true,connection_endpoints=$1 WHERE singleton", raw); err != nil {
+		if _, err = tx.Exec(ctx, "UPDATE node_user_state SET connection_initialized=true,vless_connection=$1 WHERE singleton", raw); err != nil {
 			return node.UserSnapshot{}, node.ErrUnavailable
 		}
 	}
@@ -65,13 +65,14 @@ func (s *Store) CreateConnection(ctx context.Context, c node.ConnectionChange, v
 		if err := validatePort(c.ListenPort); err != nil {
 			return nil, err
 		}
-		if c.Transport.Type != node.RawID {
-			return nil, node.ErrInvalid
+		transport, err := c.Transport.Settings()
+		if err != nil {
+			return nil, err
 		}
 		if current == nil {
 			return c.NewSettings()
 		}
-		if current.XHTTP != nil || current.Port != c.ListenPort ||
+		if current.Transport != transport || current.Port != c.ListenPort ||
 			current.Reality.Destination != c.Reality.Destination ||
 			!slices.Equal(current.Reality.ServerNames, c.Reality.ServerNames) {
 			return nil, node.ErrConflict
@@ -80,14 +81,21 @@ func (s *Store) CreateConnection(ctx context.Context, c node.ConnectionChange, v
 	})
 }
 
-func (s *Store) ChangeXHTTP(ctx context.Context, c node.XHTTPChange, validatePort func(int) error) (node.Operation, error) {
-	return s.changeConnection(ctx, c.Key, c.ExpectedRevision, "xhttp:", c, func(current *node.VLESS) (*node.VLESS, error) {
-		if c.Enabled {
-			if err := validatePort(c.ListenPort); err != nil {
-				return nil, err
-			}
+func (s *Store) ChangeTransport(ctx context.Context, c node.TransportChange, validatePort func(int) error) (node.Operation, error) {
+	return s.changeConnection(ctx, c.Key, c.ExpectedRevision, "transport:", c, func(current *node.VLESS) (*node.VLESS, error) {
+		transport, err := c.Transport.Settings()
+		if err != nil {
+			return nil, err
 		}
-		return c.Settings(current)
+		if current == nil {
+			return nil, node.ErrConflict
+		}
+		if err := validatePort(current.Port); err != nil {
+			return nil, err
+		}
+		next := *current
+		next.Transport = transport
+		return &next, nil
 	})
 }
 
@@ -128,14 +136,13 @@ func (s *Store) changeConnection(ctx context.Context, key string, expected int64
 	}
 	var settings []byte
 	var managed, pending bool
-	var applied int64
-	if err = tx.QueryRow(ctx, "SELECT connection_initialized,connection_endpoints,recovery_pending,applied_revision FROM node_user_state WHERE singleton").Scan(&managed, &settings, &pending, &applied); err != nil || !managed {
+	if err = tx.QueryRow(ctx, "SELECT connection_initialized,vless_connection,recovery_pending FROM node_user_state WHERE singleton").Scan(&managed, &settings, &pending); err != nil || !managed {
 		return node.Operation{}, node.ErrUnavailable
 	}
 	if pending {
 		return node.Operation{}, node.ErrConflict
 	}
-	current, err := decodeEndpoints(settings)
+	current, err := decodeConnection(settings)
 	if err != nil {
 		return node.Operation{}, err
 	}
@@ -143,12 +150,7 @@ func (s *Store) changeConnection(ctx context.Context, key string, expected int64
 	if err != nil {
 		return node.Operation{}, err
 	}
-	// The writer may coalesce queued changes. Never supersede a pending
-	// withdrawal with another activation before the old pool is denied.
-	if current != nil && current.XHTTP != nil && !current.XHTTP.Enabled && v.XHTTP.Enabled && applied != revision {
-		return node.Operation{}, node.ErrConflict
-	}
-	settings, err = encodeEndpoints(v)
+	settings, err = encodeConnection(v)
 	if err != nil {
 		return node.Operation{}, node.ErrUnavailable
 	}
@@ -156,7 +158,7 @@ func (s *Store) changeConnection(ctx context.Context, key string, expected int64
 		return node.Operation{}, node.ErrUnavailable
 	}
 	revision++
-	if _, err = tx.Exec(ctx, "UPDATE node_user_state SET revision=$1,connection_endpoints=$2 WHERE singleton", revision, settings); err != nil {
+	if _, err = tx.Exec(ctx, "UPDATE node_user_state SET revision=$1,vless_connection=$2 WHERE singleton", revision, settings); err != nil {
 		return node.Operation{}, node.ErrUnavailable
 	}
 	if _, err = tx.Exec(ctx, "INSERT INTO node_user_operations(revision,idempotency_key,request_hash,state) VALUES($1,$2,$3,'queued')", revision, key, hash[:]); err != nil {

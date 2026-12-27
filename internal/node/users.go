@@ -106,7 +106,7 @@ type UserStore interface {
 	RecordApply(context.Context, int64, string) error
 }
 
-// ManagedStore extends the same revision stream with its connection endpoints.
+// ManagedStore extends the same revision stream with its connection.
 // InitializeManaged imports a legacy startup file once, never overwriting SQL state.
 type ManagedStore interface {
 	UserStore
@@ -114,7 +114,7 @@ type ManagedStore interface {
 	// Check ports only for new mutations, after resolving idempotency. The
 	// callback reads immutable runtime settings and must not perform I/O.
 	CreateConnection(context.Context, ConnectionChange, func(int) error) (Operation, error)
-	ChangeXHTTP(context.Context, XHTTPChange, func(int) error) (Operation, error)
+	ChangeTransport(context.Context, TransportChange, func(int) error) (Operation, error)
 }
 type ManagedRuntime interface {
 	// ReservedPorts identifies runtime-owned TCP ports that a listener must not use.

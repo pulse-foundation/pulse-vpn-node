@@ -3,8 +3,6 @@
 package integration_test
 
 import (
-	"fmt"
-	"net"
 	"strings"
 	"testing"
 	"time"
@@ -34,8 +32,10 @@ func TestNode(t *testing.T) {
 				l.expiry(t)
 			case "ManagedRecovery":
 				l.managedRecovery(t)
-			case "Endpoints":
-				l.endpoints(t)
+			case "Transport":
+				l.transport(t)
+			case "XHTTPCreate":
+				l.createXHTTP(t)
 			case "ManagedLifecycle":
 				l.managedLifecycle(t)
 			case "Reality":
@@ -117,50 +117,30 @@ func (l *lab) managed(t *testing.T, kind string) {
 	t.Log("unchanged core across live operations and persistent state after restart verified")
 }
 
-func (l *lab) pooledSockets(t *testing.T, disabled bool) map[string]string {
-	t.Helper()
-	data := l.compose(t, "exec", "-T", "node", "cat", "/proc/net/tcp", "/proc/net/tcp6")
-	sockets := map[string]string{}
-	for _, line := range strings.Split(data, "\n") {
-		fields := strings.Fields(line)
-		if len(fields) < 10 || !strings.HasSuffix(fields[1], ":20FC") {
-			continue
-		}
-		if disabled && fields[3] == "0A" {
-			t.Fatal("XHTTP listener remained after withdrawal")
-		}
-		if fields[3] == "01" {
-			peer := strings.Split(fields[2], ":")[0]
-			need(t, len(peer) >= 8, "invalid XHTTP peer address")
-			sockets[peer[len(peer)-8:]] = fields[9]
-		}
-	}
-	result := map[string]string{}
-	for _, name := range []string{"xhttp", "xhttp-rotated"} {
-		id := l.compose(t, "ps", "-q", name)
-		ip := net.ParseIP(l.inspect(t, id).NetworkSettings.Networks[l.project+"_default"].IPAddress).To4()
-		need(t, ip != nil, "missing XHTTP peer address")
-		key := fmt.Sprintf("%02X%02X%02X%02X", ip[3], ip[2], ip[1], ip[0])
-		need(t, sockets[key] != "", "no established XHTTP parent for "+name)
-		result[name] = sockets[key]
-	}
-	return result
-}
-
-func (l *lab) endpoints(t *testing.T) {
+func (l *lab) transport(t *testing.T) {
 	l.up(t, "node", "client", "second", "bad-uuid")
 	identity := l.coreIdentity(t)
-	l.managedProbe(t, "endpoints-configure", true)
+	l.managedProbe(t, "transport-configure", true)
 	l.compose(t, "up", "-d", "--no-deps", "--no-build", "--pull", "missing", "--wait", "xhttp", "xhttp-second", "xhttp-rotated")
 	l.compose(t, "run", "--rm", "--no-deps", "-T", "--user", "0:0", "--cap-add", "CHOWN", "--entrypoint", "/bin/chown", "probe", "10001:10001", "/traffic-baseline")
-	l.live(t, "endpoints-live")
-	need(t, l.coreIdentity(t) == identity, "endpoint changes restarted the core")
-	l.occupyPort(t, "8444")
-	identity = l.coreIdentity(t)
-	l.managedProbe(t, "endpoints-partial", false)
-	l.compose(t, "exec", "-T", "node", "killall", "nc")
-	l.managedProbe(t, "endpoints-persist", false)
-	need(t, l.coreIdentity(t) == identity, "partial recovery restarted core")
+	l.live(t, "transport-live")
+	need(t, l.coreIdentity(t) == identity, "transport changes restarted the core")
+	l.restart(t)
+	l.managedProbe(t, "transport-persist", false)
+}
+
+func (l *lab) createXHTTP(t *testing.T) {
+	l.up(t, "target", "database")
+	l.compose(t, "run", "--rm", "--no-deps", "generate", "managed-idle")
+	l.compose(t, "run", "--rm", "--no-deps", "migrate")
+	l.compose(t, "up", "-d", "--no-deps", "--no-build", "--pull", "never", "--wait", "node")
+	identity := l.coreIdentity(t)
+	l.managedProbe(t, "transport-create", true)
+	need(t, l.coreIdentity(t) == identity, "XHTTP creation restarted core")
+	l.compose(t, "up", "-d", "--no-deps", "--no-build", "--pull", "missing", "--wait", "client", "xhttp")
+	l.managedProbe(t, "transport-probe", false)
+	l.restart(t)
+	l.managedProbe(t, "transport-probe", false)
 }
 
 func (l *lab) managedLifecycle(t *testing.T) {

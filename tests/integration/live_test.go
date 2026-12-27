@@ -55,7 +55,6 @@ func (l *lab) live(t *testing.T, name string) {
 	progress := time.NewTimer(100 * time.Second)
 	defer progress.Stop()
 	outage, recovered := false, false
-	var parents map[string]string
 	for {
 		select {
 		case <-ctx.Done():
@@ -78,16 +77,6 @@ func (l *lab) live(t *testing.T, name string) {
 			}
 			progress.Reset(100 * time.Second)
 			switch line {
-			case "READY: fresh XHTTP clients":
-				need(t, name == "endpoints-live", "unexpected client restart")
-				for peer, inode := range l.pooledSockets(t, false) {
-					need(t, parents[peer] == inode, "old pool was not retained across the rejection probe")
-				}
-				l.compose(t, "restart", "xhttp", "xhttp-rotated")
-				l.compose(t, "up", "-d", "--no-deps", "--pull", "never", "--no-build", "--wait", "xhttp", "xhttp-rotated")
-			case "READY: verify XHTTP withdrawal":
-				need(t, name == "endpoints-live", "unexpected withdrawal request")
-				parents = l.pooledSockets(t, true)
 			case "READY: database outage":
 				need(t, !outage && !recovered, "duplicate/out-of-order outage request")
 				l.compose(t, "stop", "database")
@@ -98,7 +87,7 @@ func (l *lab) live(t *testing.T, name string) {
 				recovered = true
 			default:
 				if strings.HasPrefix(line, "FAIL: ") {
-					if name == "endpoints-live" {
+					if name == "transport-live" {
 						t.Fatal(line)
 					}
 					t.Fatal("live probe assertion failed (diagnostics withheld)")

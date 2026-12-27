@@ -1,7 +1,7 @@
 # Pulse VPN Node architecture baseline
 
 Status: implemented node baseline, 2026-10-30. The executable covers the agent/core lifecycle,
-authenticated API, VLESS + REALITY/Vision, live users, traffic accounting and buffered telemetry.
+authenticated API, VLESS + REALITY over RAW with Vision or XHTTP, live users, traffic accounting and buffered telemetry.
 User requirements take precedence.
 
 The current startup slice reads a bounded, validated JSON file through `internal/config` into the
@@ -12,18 +12,16 @@ operations. One reconciler applies coherent connection/user snapshots through li
 seeds users and the connection only once; managed SQL state is authoritative thereafter. Managed
 startup starts the core idle and reconciles SQL intent, so a failed listener creation cannot prevent
 the management API from starting. Reserved management/controller ports are rejected before persistence. First
-connection creation is supported from idle; transport conversion is unsupported. Managed nodes collect approximate traffic totals. Resource
+connection creation from idle and explicit transport conversion share the user revision. Managed nodes collect approximate traffic totals. Resource
 telemetry, configured network probes and a 15-minute RAM stream are implemented; Pulse ingestion is
 separate work. See [traffic accounting](traffic.md) and [telemetry](telemetry.md) for current contracts.
 See [local setup](local-reality.md) and [live users](live-users.md).
 
 ## Transport evolution
 
-[VLESS endpoints](connections-and-access.md) describes the mandatory RAW listener and optional
-XHTTP listener, each with independent REALITY material. The shared revision includes both
-endpoints and the single access policy. Migration 008 wraps existing RAW settings without
-regenerating credentials. Managed startup applies the persisted topology, including disabled
-XHTTP settings. Legacy startup files seed only RAW.
+[VLESS transport](connections-and-access.md) describes the single RAW or XHTTP listener and
+its shared REALITY material. Each transport change keeps the port and access policy. Migration 009
+converts the schema 8 wrapper to explicit RAW after XHTTP withdrawal. Legacy startup files seed RAW.
 
 ## Responsibilities and deployment
 
@@ -365,7 +363,7 @@ fits the currently accepted approximate accounting and independently pinned core
 boundary unless a demonstrated requirement changes it. PostgreSQL was chosen for local persistence;
 do not silently substitute SQLite or depend on the central Pulse database for each connection.
 
-The supported protocol is VLESS + REALITY over raw TCP and optional XHTTP. sing-box integration, other protocols,
+The supported protocol is VLESS + REALITY over raw TCP or XHTTP. sing-box integration, other protocols,
 exact billing, and a custom Mihomo fork are outside the initial scope. This node does not replace
 client applications or generate a second management UI.
 
@@ -427,8 +425,7 @@ external deployment configuration are not part of this database export; the cont
 and validate its deployment/image manifest separately.
 
 Stop the destination and run explicit migrations into an empty database before `restore`. The
-command reads bounded JSON `{snapshot,currentIntent}` on stdin. Exact schema compatibility is
-required; this is not a cross-version downgrade facility. Fence the old installation, provision
+command reads bounded JSON `{snapshot,currentIntent}` on stdin. Restore accepts schema 9 and compatible RAW backups from schemas 6–8. Fence the old installation, provision
 fresh management credentials, retire old telemetry enrollment and reconcile the authoritative
 controller ledger before exposing a replacement. Node cannot independently authenticate a remote
 controller's administrative history: this privileged transport trusts that input.
@@ -469,7 +466,7 @@ the saved tar/config ID is published without rebuilding. Both native Linux archi
 must pass the complete suite. Publication verifies registry manifest digests against the
 saved config IDs and uploads `pulse-node-release.json` last as the readiness marker.
 Manifest v1 contains `version`, `commit`, `verifiedAt`, `protocolVersion: 1`,
-`schemaVersion: 8`, and `architectures.amd64` / `architectures.arm64`, each with immutable
+`schemaVersion: 9`, and `architectures.amd64` / `architectures.arm64`, each with immutable
 `reference` and config `imageId`. Registry manifest digests and Docker config IDs are
 different identifiers. SQL schema metadata describes compatibility; it does not promise
 an automatic schema upgrade.

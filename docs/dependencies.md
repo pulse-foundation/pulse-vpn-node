@@ -30,8 +30,7 @@ together. CI selects Go from `go.mod`; both Docker builders check their actual G
 that same directive before building. Update the module and both image pins together. A successful
 idle startup is not evidence of VLESS/REALITY compatibility.
 
-The local VLESS/REALITY acceptance test uses v1.19.35 for both server and client, raw TCP + Vision,
-and XUDP. It verifies HTTP/HTTPS payload integrity, UDP echo, invalid credentials, occupied-port
+The local VLESS/REALITY acceptance test uses v1.19.35 for both server and client, RAW with Vision, XHTTP with REALITY, and XUDP. It verifies HTTP/HTTPS payload integrity, UDP echo, invalid credentials, occupied-port
 rejection and no direct fallback after node shutdown. See [test instructions](local-reality.md).
 This evidence does not cover production routing, filtering, mobile app builds or core upgrades.
 

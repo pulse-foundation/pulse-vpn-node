@@ -40,12 +40,12 @@ and explicit `migrate` service. See the [README](../README.md#configure-a-persis
 single setup path and secret files. Local development adds only `compose.dev.yaml`; no user-management
 overlay is needed. PostgreSQL has no host port.
 
-Migration applies reviewed embedded SQL (`001_users.sql`, `002_traffic.sql`, `003_node_lifecycle.sql`) transactionally and
+Migration applies reviewed embedded SQL through `009_connection_transport.sql` transactionally and
 verifies recorded checksums. Normal agent startup never creates schema. Future changes need new
 versioned migrations. Do not remove the database volume to restart a node. Initial users are imported
 exactly once; the connection is imported once without regenerating REALITY material. Later file edits
 do not reset SQL state, rotate keys or re-enable disabled identities. In managed mode SQL owns the
-connection and its [endpoints](connections-and-access.md).
+connection and its [transport](connections-and-access.md).
 
 ## Authenticated API
 
@@ -54,9 +54,9 @@ All routes require the existing bearer token; responses use `Cache-Control: no-s
 | Route | Behavior |
 | --- | --- |
 | `GET /api/v1/users` | Global desired revision, visible user names/enabled state/credentialRevision and runtime status; no UUIDs |
-| `GET /api/v1/connection/endpoints` | Desired topology, shared revision and locally verified applied revision |
-| `PUT /api/v1/connection/endpoints/xhttp` | Set the optional XHTTP endpoint for all accesses |
-| `PUT /api/v1/connection` | Create the single raw connection; returns 202 with a shared revision operation |
+| `GET /api/v1/connection` | Desired and verified descriptors with their revisions |
+| `PUT /api/v1/connection` | Create or reassert the single connection |
+| `PUT /api/v1/connection/transport` | Replace the transport for all accesses |
 | `PUT /api/v1/users/{name}` | Create a user or change enabled state; returns 202 with an operation |
 | `DELETE /api/v1/users/{name}` | Remove visible access, retain accounting and revoked identity history |
 | `POST /api/v1/users/{name}/rotate` | Replace credential explicitly, preserving enabled state and totals |
@@ -97,30 +97,31 @@ applying a newer revision. Until persistence recovers, the current core keeps se
 revocation sweeps continue; new desired changes remain pending rather than losing the verified result.
 
 Revocation first removes credentials, then repeatedly closes only connections attributed to disabled
-or retired credential generations. `cleanupState` is `pending`, `retrying`, or `observed_empty`; none promises an instantaneous
+or retired credential generations. A transport replacement also retires the previous listener generation. Its sessions remain eligible for cleanup even if the new listener fails to bind. `cleanupState` is `pending`, `retrying`, or `observed_empty`; none promises an instantaneous
 drain barrier. Bounds are 8 MiB / 16,384 connections per snapshot and 128 closes per sweep. Oversized,
 malformed or incomplete snapshots report retrying rather than success. Sweeps continue during DB
 outages using the latest attempted cleanup intent. Ambiguous application remains retrying; an older
 verified snapshot must not keep disconnecting a re-enabled identity.
 
 Mihomo closes tracked outbound UDP state but may retain an authenticated inbound XUDP/mux parent.
-The generated configuration therefore also authorizes egress by exact active `IN-USER` rules with a
+The generated configuration therefore also authorizes egress by exact active `IN-NAME` and `IN-USER` rules with a
 terminal `REJECT`; revoked identities cannot recreate working outbound flows after cleanup. The
 configured REALITY handshake target alone uses explicit `proxy: DIRECT`. Hidden parent connections
-may remain physically open; this is access denial, not proof of transport drain. Transport conversion and quota APIs are absent. Approximate traffic totals are available through
+may remain physically open; this is access denial, not proof of transport drain. Approximate traffic totals are available through
 `GET /api/v1/traffic`; see [traffic accounting](traffic.md).
 
 ## Public connection descriptor
 
 `GET /api/v1/connection` uses the same bearer authentication and `Cache-Control: no-store`
-as the other management routes. It returns `{"schemaVersion":1,"connection":null}` when no
-verified applied connection exists. Otherwise `connection` contains `protocol: "vless"`,
-`transport: {"type":"raw","flow":"xtls-rprx-vision"}`, the internal `listenPort`, and
-`reality: {"publicKey": "…", "shortIds": ["…"], "serverNames": ["…"]}`.
+as the other management routes. The response includes `schemaVersion: 1`, the shared `revision`,
+the last verified `appliedRevision`, and the public `connection` and `desiredConnection` descriptors.
+A missing or unverified listener yields `connection: null`. Each descriptor includes `protocol: "vless"`,
+the internal `listenPort`, `reality: {"publicKey": "…", "shortIds": ["…"], "serverNames": ["…"]}`
+and [transport settings](connections-and-access.md).
 The public key is derived with Go X25519 from validated applied material, encoded as unpadded
 base64url. Private keys, user identities/UUIDs and REALITY destination are never included.
 The descriptor is published only after the common reconciler verifies the applied connection, and
-stays stable across live user reconciliation. It does not prove external reachability. Pulse must supply the public node address and any port
+can be temporarily unavailable while the writer verifies a reload. It does not prove external reachability. Pulse must supply the public node address and any port
 mapping. Invalid embedded startup settings fail closed with a generic 503; normal startup
 configuration loading already rejects invalid settings. See `api/openapi.yaml` for the contract.
 
@@ -130,7 +131,7 @@ Use `pulse-vpn-node init --config-dir /config --idle` for managed installation. 
 secret files and a `vless.json` containing JSON `null`. Start the standard Compose normally: the
 Mihomo controller is healthy, `GET /status` reports `ready` and `vpnConfigured: false`, and users
 remain readable. `capabilities` advertises `connectionCreate`, `userDelete`, and `userRotate` for
-managed instances. File-only instances report false.
+managed instances, plus `connectionTransportVersion: 1` and `connectionTransports: ["raw","xhttp"]`. File-only instances omit these transport capabilities.
 
 User mutations while the managed connection is absent return 409; users/revision reads stay
 available. Create the connection using the latest users revision and an idempotency key:
@@ -144,12 +145,12 @@ available. Create the connection using the latest users revision and an idempote
 }
 ```
 
+For XHTTP creation, use `{"type":"xhttp","mode":"auto","path":"/pulse/"}` as the transport.
 The API generates and stores REALITY secrets once. Poll the returned operation and confirm the
 runtime revision before using the descriptor. Retrying the same request with the same
 idempotency key returns the original operation. With a new key and the current revision,
-identical RAW settings return HTTP 202 and queue a new operation without replacing the REALITY
-keys or short IDs, provided no XHTTP descriptor exists. Different RAW settings or a saved XHTTP
-descriptor, even if disabled, return HTTP 409. The container port must match the deployment's
+identical settings return HTTP 202 and queue a new operation without replacing the REALITY
+keys or short IDs. Different settings return HTTP 409. Use the transport operation to convert. The container port must match the deployment's
 published port mapping.
 The agent's actual management port and the adapter's controller port are rejected with HTTP 400
 before storing any intent or advancing the revision. An unrelated occupied port can still fail

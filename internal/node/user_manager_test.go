@@ -203,7 +203,7 @@ func (s *managedExpiryStore) InitializeManaged(ctx context.Context, _ *VLESS) (U
 func (*managedExpiryStore) CreateConnection(context.Context, ConnectionChange, func(int) error) (Operation, error) {
 	return Operation{}, ErrUnavailable
 }
-func (*managedExpiryStore) ChangeXHTTP(context.Context, XHTTPChange, func(int) error) (Operation, error) {
+func (*managedExpiryStore) ChangeTransport(context.Context, TransportChange, func(int) error) (Operation, error) {
 	return Operation{}, ErrUnavailable
 }
 
@@ -217,20 +217,17 @@ func (c *partialRuntime) VerifiedConnection() *VLESS {
 		return nil
 	}
 	raw := *c.settings
-	raw.XHTTP = nil
+	raw.Transport = ConnectionTransport{}
 	return &raw
 }
 
-func TestEmergencyExpiryPublishesRecoveredEndpointsWithoutAdvancingRevision(t *testing.T) {
-	ctx := context.Background()
+func TestEmergencyExpiryPublishesVerifiedTransportWithoutAdvancingRevision(t *testing.T) {
+	ctx := t.Context()
 	now := time.Now().UTC()
 	deadline := now.Add(time.Hour)
 	raw := validVLESS()
-	change := XHTTPChange{Enabled: true, ListenPort: 8444, Transport: XHTTPTransport{Type: XHTTPID, Mode: "auto", Path: "/test/"}}
-	settings, err := change.Settings(&raw)
-	if err != nil {
-		t.Fatal(err)
-	}
+	x := raw
+	x.Transport = ConnectionTransport{Type: "xhttp", Mode: "auto", Path: "/test/"}
 	store := &managedExpiryStore{}
 	store.snapshot = UserSnapshot{Revision: 1, Managed: true, Connection: &raw, Users: []ManagedUser{{Name: "local", UUID: raw.Users[0].UUID, Enabled: true, ExpiresAt: &deadline}}}
 	core := &partialRuntime{}
@@ -238,78 +235,44 @@ func TestEmergencyExpiryPublishesRecoveredEndpointsWithoutAdvancingRevision(t *t
 	manager.now = func() time.Time { return now }
 	manager.step(ctx)
 	store.snapshot.Revision = 2
-	store.snapshot.Connection = settings
-	core.applyErr = errors.New("XHTTP port occupied")
+	store.snapshot.Connection = &x
+	core.applyErr = errors.New("candidate rejected")
 	manager.step(ctx)
-	view, err := manager.Endpoints(ctx)
-	if err != nil || view.VerifiedEndpoints == nil || len(*view.VerifiedEndpoints) != 1 || (*view.VerifiedEndpoints)[0].ID != RawID {
-		t.Fatal("missing verified RAW after partial recovery")
+	view, err := manager.ConnectionView(ctx)
+	if err != nil || view.Connection.Transport.Type != "raw" || view.DesiredConnection.Transport.Type != "xhttp" || view.AppliedRevision != 1 {
+		t.Fatal("failed transition obscured previous transport")
 	}
 	store.readErr = ErrUnavailable
 	core.applyErr = nil
 	manager.now = func() time.Time { return deadline }
 	manager.step(ctx)
-	if len(core.settings.Users) != 0 || core.states != 3 {
-		t.Fatal("offline expiry failed to withdraw the credential")
-	}
 	store.readErr = nil
-	view, err = manager.Endpoints(ctx)
-	if err != nil || view.VerifiedEndpoints == nil || len(*view.VerifiedEndpoints) != 2 || !(*view.VerifiedEndpoints)[1].Enabled || (*view.VerifiedEndpoints)[1].ID != XHTTPID {
-		t.Fatal("emergency application left stale verified endpoints")
-	}
-	if view.AppliedRevision != 1 || len(store.recorded) != 1 || store.recorded[0] != 1 {
-		t.Fatal("emergency application acknowledged a pending revision")
+	view, err = manager.ConnectionView(ctx)
+	if err != nil || len(core.settings.Users) != 0 || view.Connection.Transport.Type != "xhttp" || view.AppliedRevision != 1 || len(store.recorded) != 1 {
+		t.Fatal("offline expiry failed to remove credentials or advanced revision")
 	}
 }
 
 func TestEmergencyExpiryAtAppliedRevision(t *testing.T) {
-	for _, tc := range []struct {
-		name       string
-		unverified bool
-		want       int
-	}{
-		{name: "RAW recovered", want: 1},
-		{name: "recovery failed", unverified: true, want: 0},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
-			ctx := t.Context()
-			now := time.Now().UTC()
-			deadline := now.Add(time.Hour)
-			raw := validVLESS()
-			change := XHTTPChange{Enabled: true, ListenPort: 8444, Transport: XHTTPTransport{Type: XHTTPID, Mode: "auto", Path: "/test/"}}
-			settings, err := change.Settings(&raw)
-			if err != nil {
-				t.Fatal(err)
-			}
-			store := &managedExpiryStore{}
-			store.snapshot = UserSnapshot{Revision: 7, Managed: true, Connection: settings, Users: []ManagedUser{{Name: "local", UUID: raw.Users[0].UUID, Enabled: true, ExpiresAt: &deadline}}}
-			core := &partialRuntime{unverified: tc.unverified}
-			manager := NewUserManager(store, core)
-			manager.now = func() time.Time { return now }
-			manager.step(ctx)
-			// A new SQL read returns distinct settings with the same public topology.
-			copy := *settings
-			copy.Users = nil
-			store.snapshot.Connection = &copy
-			if view, err := manager.Endpoints(ctx); err != nil || view.VerifiedEndpoints != nil || view.AppliedRevision != 7 {
-				t.Fatal("matching topology should omit verifiedEndpoints")
-			}
-			store.readErr = ErrUnavailable
-			core.applyErr = errors.New("XHTTP ownership lost")
-			manager.now = func() time.Time { return deadline }
-			manager.step(ctx)
-			store.readErr = nil
-			view, err := manager.Endpoints(ctx)
-			if err != nil || view.Revision != 7 || view.AppliedRevision != 7 || len(view.Endpoints) != 2 || !view.Endpoints[1].Enabled {
-				t.Fatal("emergency application changed desired topology or revision")
-			}
-			if len(core.settings.Users) != 0 || view.VerifiedEndpoints == nil || *view.VerifiedEndpoints == nil || len(*view.VerifiedEndpoints) != tc.want {
-				t.Fatal("missing verified topology after emergency application")
-			}
-			if tc.want == 1 && (*view.VerifiedEndpoints)[0].ID != RawID {
-				t.Fatal("expected verified RAW only")
-			}
-		})
+	ctx := t.Context()
+	now := time.Now().UTC()
+	deadline := now.Add(time.Hour)
+	settings := validVLESS()
+	settings.Transport = ConnectionTransport{Type: "xhttp", Mode: "auto", Path: "/test/"}
+	store := &managedExpiryStore{}
+	store.snapshot = UserSnapshot{Revision: 7, Managed: true, Connection: &settings, Users: []ManagedUser{{Name: "local", UUID: settings.Users[0].UUID, Enabled: true, ExpiresAt: &deadline}}}
+	core := &partialRuntime{unverified: true}
+	manager := NewUserManager(store, core)
+	manager.now = func() time.Time { return now }
+	manager.step(ctx)
+	store.readErr = ErrUnavailable
+	core.applyErr = errors.New("uncertain reload")
+	manager.now = func() time.Time { return deadline }
+	manager.step(ctx)
+	store.readErr = nil
+	view, err := manager.ConnectionView(ctx)
+	if err != nil || view.Revision != 7 || view.AppliedRevision != 7 || view.DesiredConnection.Transport.Type != "xhttp" || view.Connection != nil || len(core.settings.Users) != 0 {
+		t.Fatal("stale verified transport after failed expiry")
 	}
 }
 
@@ -333,7 +296,7 @@ func (s *delayedSnapshotStore) Snapshot(ctx context.Context) (UserSnapshot, erro
 	return s.managedExpiryStore.Snapshot(ctx)
 }
 
-func TestEndpointsRetriesAcrossVerifiedPublication(t *testing.T) {
+func TestConnectionViewRetriesAcrossVerifiedPublication(t *testing.T) {
 	for _, tc := range []struct {
 		name             string
 		recovery, cancel bool
@@ -346,11 +309,9 @@ func TestEndpointsRetriesAcrossVerifiedPublication(t *testing.T) {
 			ctx, cancel := context.WithTimeout(t.Context(), 3*time.Second)
 			defer cancel()
 			raw := validVLESS()
-			change := XHTTPChange{Enabled: true, ListenPort: 8444, Transport: XHTTPTransport{Type: XHTTPID, Mode: "auto", Path: "/test/"}}
-			enabled, err := change.Settings(&raw)
-			if err != nil {
-				t.Fatal(err)
-			}
+			x := raw
+			x.Transport = ConnectionTransport{Type: "xhttp", Mode: "auto", Path: "/test/"}
+			enabled := &x
 			store := &delayedSnapshotStore{}
 			core := &partialRuntime{}
 			manager := NewUserManager(store, core)
@@ -363,12 +324,12 @@ func TestEndpointsRetriesAcrossVerifiedPublication(t *testing.T) {
 			entered := make(chan struct{})
 			store.entered, store.resume = entered, make(chan struct{})
 			type result struct {
-				view EndpointsView
+				view ConnectionView
 				err  error
 			}
 			results := make(chan result, 1)
 			go func() {
-				view, err := manager.Endpoints(ctx)
+				view, err := manager.ConnectionView(ctx)
 				results <- result{view, err}
 			}()
 			select {
@@ -381,12 +342,7 @@ func TestEndpointsRetriesAcrossVerifiedPublication(t *testing.T) {
 				core.applyErr = errors.New("XHTTP ownership lost")
 			}
 			manager.step(ctx)
-			change.Enabled = false
-			disabled, err := change.Settings(enabled)
-			if err != nil {
-				t.Fatal(err)
-			}
-			store.snapshot = UserSnapshot{Revision: 3, Managed: true, Connection: disabled}
+			store.snapshot = UserSnapshot{Revision: 3, Managed: true, Connection: &raw}
 			if tc.cancel {
 				cancel()
 			}
@@ -398,17 +354,35 @@ func TestEndpointsRetriesAcrossVerifiedPublication(t *testing.T) {
 				}
 				return
 			}
-			if got.err != nil || got.view.Revision != 3 || got.view.VerifiedEndpoints == nil || got.view.Endpoints[1].Enabled {
-				t.Fatal("missing desired withdrawal or verified topology")
+			if got.err != nil || got.view.Revision != 3 || got.view.DesiredConnection.Transport.Type != "raw" {
+				t.Fatal("stale desired transport")
 			}
-			verified := *got.view.VerifiedEndpoints
 			if tc.recovery {
-				if got.view.AppliedRevision != 1 || len(verified) != 1 || verified[0].ID != RawID {
-					t.Fatal("stale verified endpoints after recovery")
+				if got.view.AppliedRevision != 1 || got.view.Connection.Transport.Type != "raw" {
+					t.Fatal("stale verified transport after failure")
 				}
-			} else if got.view.AppliedRevision != 2 || len(verified) != 2 || !verified[1].Enabled {
+			} else if got.view.AppliedRevision != 2 || got.view.Connection.Transport.Type != "xhttp" {
 				t.Fatal("mixed SQL and local revisions")
 			}
 		})
+	}
+}
+
+func TestTransportCleanupRetriesWithoutReapplying(t *testing.T) {
+	settings := validVLESS()
+	settings.Transport = ConnectionTransport{Type: "xhttp", Mode: "auto", Path: "/test/"}
+	store := &managedExpiryStore{}
+	store.snapshot = UserSnapshot{Revision: 2, Managed: true, Connection: &settings}
+	core := &managedCore{}
+	core.sweepErr = errors.New("sweep limit")
+	manager := NewUserManager(store, core)
+	manager.step(t.Context())
+	if status := manager.Status(); status.AppliedRevision != 2 || status.CleanupState != "retrying" || manager.Connection() == nil || len(store.recorded) != 1 {
+		t.Fatal("cleanup failure obscured verified connection")
+	}
+	core.sweepErr = nil
+	manager.step(t.Context())
+	if status := manager.Status(); status.CleanupState != "observed_empty" || core.states != 1 || len(store.recorded) != 1 {
+		t.Fatal("cleanup retry reapplied serving listener")
 	}
 }

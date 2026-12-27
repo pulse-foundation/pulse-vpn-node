@@ -18,48 +18,33 @@ func connectionRoutes(mux *http.ServeMux, startup *node.VLESS, manager *node.Use
 			http.Error(w, "connection settings unavailable", http.StatusServiceUnavailable)
 			return
 		}
-		current := connection
+		view := node.ConnectionView{SchemaVersion: 1, Connection: connection, DesiredConnection: connection}
 		if manager != nil && manager.Managed() {
-			current = manager.Connection()
-		}
-		w.Header().Set("Content-Type", "application/json")
-		_ = json.NewEncoder(w).Encode(struct {
-			SchemaVersion int              `json:"schemaVersion"`
-			Connection    *node.Connection `json:"connection"`
-		}{SchemaVersion: 1, Connection: current})
-	})
-	mux.HandleFunc("GET /api/v1/connection/endpoints", func(w http.ResponseWriter, r *http.Request) {
-		if manager == nil {
-			userError(w, node.ErrUnavailable)
-			return
-		}
-		ctx, cancel := context.WithTimeout(r.Context(), 2*time.Second)
-		defer cancel()
-		view, err := manager.Endpoints(ctx)
-		if err != nil {
-			userError(w, err)
-			return
+			ctx, cancel := context.WithTimeout(r.Context(), 2*time.Second)
+			defer cancel()
+			var err error
+			view, err = manager.ConnectionView(ctx)
+			if err != nil {
+				userError(w, err)
+				return
+			}
 		}
 		writeJSON(w, http.StatusOK, view)
 	})
-	mux.HandleFunc("PUT /api/v1/connection/endpoints/xhttp", func(w http.ResponseWriter, r *http.Request) {
+	mux.HandleFunc("PUT /api/v1/connection/transport", func(w http.ResponseWriter, r *http.Request) {
 		if manager == nil || !manager.Managed() {
 			userError(w, node.ErrUnavailable)
 			return
 		}
-		var body struct {
-			ExpectedRevision int64               `json:"expectedRevision"`
-			Enabled          *bool               `json:"enabled"`
-			ListenPort       int                 `json:"listenPort"`
-			Transport        node.XHTTPTransport `json:"transport"`
-		}
-		if !decodeConnection(w, r, &body) || body.Enabled == nil || body.ExpectedRevision < 1 {
+		var body node.TransportChange
+		if !decodeConnection(w, r, &body) || body.ExpectedRevision < 1 {
 			userError(w, node.ErrInvalid)
 			return
 		}
+		body.Key = r.Header.Get("Idempotency-Key")
 		ctx, cancel := context.WithTimeout(r.Context(), 2*time.Second)
 		defer cancel()
-		op, err := manager.ChangeXHTTP(ctx, node.XHTTPChange{Key: r.Header.Get("Idempotency-Key"), ExpectedRevision: body.ExpectedRevision, Enabled: *body.Enabled, ListenPort: body.ListenPort, Transport: body.Transport})
+		op, err := manager.ChangeTransport(ctx, body)
 		connectionResult(w, op, err)
 	})
 	mux.HandleFunc("PUT /api/v1/connection", func(w http.ResponseWriter, r *http.Request) {

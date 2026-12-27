@@ -33,16 +33,17 @@ type Process struct {
 	controllerAddress string
 	stateMu           sync.RWMutex
 	uncertain         bool
-	// touched includes sockets from ambiguous reloads until withdrawal is verified.
-	touched      map[int]bool
-	startupVLESS *node.VLESS
+	startupVLESS      *node.VLESS
 	// The operation gate owns these fields. A new activation never reuses a
 	// listener name while an old HTTP/2 parent can still submit streams.
-	xhttpName  string
-	xhttpEpoch uint64
-	operations chan struct{} // A single writer, with context-aware acquisition.
-	lifetime   context.Context
-	cancel     context.CancelFunc
+	listenerName string
+	epoch        uint64
+	// A confirmed withdrawal retires all earlier listener names, even if
+	// the next bind fails. Keep this boundary for late-visible trackers.
+	retiredThrough uint64
+	operations     chan struct{} // A single writer, with context-aware acquisition.
+	lifetime       context.Context
+	cancel         context.CancelFunc
 }
 
 // Start uses ctx only for startup validation. The caller owns Stop for the child lifetime.
@@ -58,7 +59,7 @@ func Start(ctx context.Context, o Options) (*Process, error) {
 		if err := o.VLESS.Validate(); err != nil {
 			return nil, err
 		}
-		if err := preflight(o.VLESS, n, nil); err != nil {
+		if err := preflight(o.VLESS, n, false); err != nil {
 			return nil, err
 		}
 	}
@@ -80,11 +81,11 @@ func Start(ctx context.Context, o Options) (*Process, error) {
 		return nil, errors.New("cannot create controller secret")
 	}
 	secret := hex.EncodeToString(entropy[:])
-	var xhttpName string
-	if o.VLESS != nil && o.VLESS.XHTTP != nil && o.VLESS.XHTTP.Enabled {
-		xhttpName = xhttpPrefix + "1"
+	var name string
+	if o.VLESS != nil {
+		name = listenerPrefix + "1"
 	}
-	data, err := render(o.ControllerAddress, secret, o.VLESS, xhttpName)
+	data, err := render(o.ControllerAddress, secret, o.VLESS, name)
 	if err != nil {
 		return nil, errors.New("cannot render core configuration")
 	}
@@ -116,7 +117,7 @@ func Start(ctx context.Context, o Options) (*Process, error) {
 		cmd: cmd, done: make(chan struct{}), configPath: path,
 		controller: NewController("http://"+o.ControllerAddress, secret),
 		binary:     o.Binary, controllerAddress: o.ControllerAddress,
-		startupVLESS: o.VLESS, xhttpName: xhttpName, xhttpEpoch: 1, touched: make(map[int]bool), operations: make(chan struct{}, 1),
+		startupVLESS: o.VLESS, listenerName: name, epoch: 1, operations: make(chan struct{}, 1),
 		lifetime: lifetime, cancel: lifetimeCancel,
 	}
 	p.operations <- struct{}{}
@@ -166,12 +167,12 @@ func (p *Process) readySettings(ctx context.Context, settings *node.VLESS) (stri
 	if err != nil {
 		return "", err
 	}
-	for _, listener := range activeListeners(settings) {
-		if err := ownsListener(ctx, p.cmd.Process.Pid, listener.Port); err != nil {
+	if settings != nil {
+		if err := ownsListener(ctx, p.cmd.Process.Pid, settings.Port); err != nil {
 			return "", err
 		}
 		d := net.Dialer{Timeout: time.Second}
-		conn, err := d.DialContext(ctx, "tcp", listener.ProbeAddress())
+		conn, err := d.DialContext(ctx, "tcp", settings.ProbeAddress())
 		if err != nil {
 			return "", errors.New("VLESS listener unavailable")
 		}

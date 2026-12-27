@@ -31,7 +31,7 @@ type UserManager struct {
 	applied            UserSnapshot // writer-owned; never exposed to HTTP callers
 	cleanup            UserSnapshot // latest attempted intent, including an uncertain reload
 	verifiedVersion    uint64       // incremented on every local topology publication under mu
-	verified           *VLESS       // immutable verified topology, protected by mu
+	verified           *VLESS       // immutable verified connection, protected by mu
 	recorded           bool
 	now                func() time.Time
 	expiryObservations []AccessExpiryObservation
@@ -136,6 +136,7 @@ func (m *UserManager) step(ctx context.Context) bool {
 			m.cleanup = snapshot
 			m.mu.Lock()
 			m.status.ApplyingRevision = snapshot.Revision
+			m.status.CleanupState = "pending"
 			m.mu.Unlock()
 			applyCtx, cancel := context.WithTimeout(ctx, 20*time.Second)
 			err = m.applySnapshot(applyCtx, snapshot, true)
@@ -190,7 +191,7 @@ func (m *UserManager) step(ctx context.Context) bool {
 		if err != nil {
 			cleanup = "retrying"
 			if message == "" {
-				message = "revoked session cleanup pending"
+				message = "session cleanup pending"
 			}
 		}
 		if m.cleanup.Revision != m.applied.Revision {
@@ -230,15 +231,21 @@ func (m *UserManager) applySnapshot(ctx context.Context, snapshot UserSnapshot, 
 		v.Users = snapshot.Active()
 		settings = &v
 	}
+	// A controller call can change the socket before its result arrives. Do
+	// not advertise the previous transport during an unverified transition.
+	m.mu.Lock()
+	m.verified = nil
+	m.verifiedVersion++
+	m.mu.Unlock()
 	err := runtime.ApplyState(ctx, settings)
 	verified := snapshot.Connection
 	if err != nil {
-		// A failed candidate may still leave a verified recovery topology.
+		// A failed candidate may still leave a verified previous connection.
 		reporter, ok := runtime.(interface{ VerifiedConnection() *VLESS })
-		if !ok {
-			return err
+		verified = nil
+		if ok {
+			verified = reporter.VerifiedConnection()
 		}
-		verified = reporter.VerifiedConnection()
 	}
 	m.mu.Lock()
 	m.verified = verified

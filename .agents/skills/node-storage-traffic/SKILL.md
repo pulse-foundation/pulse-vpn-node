@@ -11,8 +11,8 @@ Pulse database. Traffic totals are approximate operational data, not a billing l
 
 ## Persist intent and observations
 
-Keep endpoint settings in the same revision as users. One runtime credential authorizes every active
-endpoint. Aggregate each connection once, independent of its listener.
+Keep the transport in the same revision as users. Aggregate each connection once under the same
+credential identity across transport changes.
 
 - Save a desired-state change, its revision, and its recoverable operation in one transaction.
   Complete only the revision actually applied. Never hold a SQL transaction across a core call.

@@ -12,14 +12,13 @@ import (
 
 const VisionFlow = "xtls-rprx-vision"
 
-// VLESS has one access policy and a mandatory RAW endpoint. Managed nodes
-// may add XHTTP on the same address. Startup files only seed RAW.
+// VLESS has one listener and one credential set. Legacy startup files omit transport.
 type VLESS struct {
-	XHTTP   *XHTTP  `json:"-"`
-	Listen  string  `json:"listen"`
-	Port    int     `json:"port"`
-	Users   []User  `json:"users"`
-	Reality Reality `json:"reality"`
+	Transport ConnectionTransport `json:"transport,omitzero"`
+	Listen    string              `json:"listen"`
+	Port      int                 `json:"port"`
+	Users     []User              `json:"users"`
+	Reality   Reality             `json:"reality"`
 }
 
 type User struct {
@@ -82,10 +81,19 @@ func (v VLESS) Validate() error {
 			return errors.New("invalid REALITY server name")
 		}
 	}
-	if v.XHTTP != nil {
-		return v.validateXHTTP()
+	t := v.EffectiveTransport()
+	normalized, err := (TransportInput{Type: t.Type, Mode: t.Mode, Path: t.Path}).Settings()
+	if err != nil || normalized != t {
+		return ErrInvalid
 	}
 	return nil
+}
+
+func (v VLESS) EffectiveTransport() ConnectionTransport {
+	if v.Transport == (ConnectionTransport{}) {
+		return ConnectionTransport{Type: TransportRAW, Flow: VisionFlow}
+	}
+	return v.Transport
 }
 
 func dnsName(name string) bool {

@@ -80,7 +80,7 @@ func TestManagedIdleConnectionPersistenceAndSingleton(t *testing.T) {
 		case "serverNames":
 			c.Reality.ServerNames = []string{"other.test"}
 		case "transport":
-			c.Transport.Type = node.XHTTPID
+			c.Transport.Type = "xhttp"
 			want = node.ErrInvalid
 		}
 		if _, err := other.CreateConnection(ctx, c, allowPort); !errors.Is(err, want) {
@@ -277,7 +277,7 @@ func TestLifecycleOperationFailureRollsBackAllIntent(t *testing.T) {
 			if kind == "connection" {
 				_, err = s.CreateConnection(ctx, connectionRequest(revision, "reject"), allowPort)
 			} else if kind == "xhttp" {
-				_, err = s.ChangeXHTTP(ctx, xhttpRequest(revision, "reject", true), allowPort)
+				_, err = s.ChangeTransport(ctx, xhttpRequest(revision, "reject"), allowPort)
 			} else {
 				change := node.UserChange{Kind: kind, Key: "reject", Name: "alice", ExpectedRevision: revision}
 				if kind == "rotate" {
@@ -289,7 +289,7 @@ func TestLifecycleOperationFailureRollsBackAllIntent(t *testing.T) {
 				t.Fatal("operation constraint did not reject mutation")
 			}
 			after, err := s.Snapshot(ctx)
-			if err != nil || after.Revision != before.Revision || (after.Connection == nil) != (before.Connection == nil) || after.Connection != nil && after.Connection.XHTTP != nil || len(after.Users) != len(before.Users) || len(after.RevokedNames) != 0 {
+			if err != nil || after.Revision != before.Revision || (after.Connection == nil) != (before.Connection == nil) || after.Connection != nil && after.Connection.Transport.Type != "raw" || len(after.Users) != len(before.Users) || len(after.RevokedNames) != 0 {
 				t.Fatal("failed operation left partial intent")
 			}
 			if kind != "connection" && (after.Users[0].UUID != before.Users[0].UUID || after.Users[0].RuntimeName != before.Users[0].RuntimeName || !after.Users[0].Enabled) {

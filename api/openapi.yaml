@@ -9,69 +9,31 @@ paths:
   /api/v1/connection:
     get:
       operationId: getConnection
-      summary: Read the public verified applied VLESS connection descriptor
-      description: Last verified applied transport snapshot, independent of live users. No credentials or REALITY private key are returned.
+      summary: Read the verified and desired VLESS connection
+      description: Managed nodes share one revision with users. File-only nodes return zero revisions and the startup descriptor in both fields.
       responses:
         '200':
-          description: Verified applied listener, or explicit null when VPN is not configured
+          description: The verified descriptor is null for idle or unverified runtime. The desired descriptor is null before creation.
           content:
             application/json:
               schema:
                 type: object
                 additionalProperties: false
-                required: [schemaVersion, connection]
+                required: [schemaVersion, revision, appliedRevision, connection, desiredConnection]
                 properties:
-                  schemaVersion:
-                    type: integer
-                    enum: [1]
-                  connection:
-                    type: object
-                    nullable: true
-                    additionalProperties: false
-                    required: [protocol, transport, listenPort, reality]
-                    properties:
-                      protocol:
-                        type: string
-                        enum: [vless]
-                      transport:
-                        type: object
-                        additionalProperties: false
-                        required: [type, flow]
-                        properties:
-                          type:
-                            type: string
-                            enum: [raw]
-                          flow:
-                            type: string
-                            enum: [xtls-rprx-vision]
-                      listenPort:
-                        type: integer
-                        minimum: 1
-                        maximum: 65535
-                      reality:
-                        type: object
-                        additionalProperties: false
-                        required: [publicKey, shortIds, serverNames]
-                        properties:
-                          publicKey:
-                            type: string
-                            description: Unpadded base64url X25519 public key derived from the persisted connection private key
-                          shortIds:
-                            type: array
-                            items:
-                              type: string
-                          serverNames:
-                            type: array
-                            items:
-                              type: string
+                  schemaVersion: {type: integer, enum: [1]}
+                  revision: {type: integer, format: int64, minimum: 0}
+                  appliedRevision: {type: integer, format: int64, minimum: 0}
+                  connection: {$ref: '#/components/schemas/Connection'}
+                  desiredConnection: {$ref: '#/components/schemas/Connection'}
         '401':
           description: Missing or invalid bearer token
         '503':
           description: Invalid connection settings; no internal validation details returned
     put:
       operationId: createConnection
-      summary: Create or reassert the singleton RAW VLESS connection
-      description: Shares the users revision and serialized writer. Generates REALITY material once. An exact retry returns the original operation. With a fresh key and the current revision, identical RAW settings queue a new operation only if XHTTP has never been configured.
+      summary: Create or reassert the single VLESS connection
+      description: Shares the users revision and serialized writer. Generates REALITY material once. An exact retry returns the original operation. With a fresh key and the current revision, identical settings queue a new operation.
       parameters:
         - $ref: '#/components/parameters/IdempotencyKey'
       requestBody:
@@ -87,14 +49,7 @@ paths:
                   type: integer
                   format: int64
                   minimum: 1
-                transport:
-                  type: object
-                  additionalProperties: false
-                  required: [type]
-                  properties:
-                    type:
-                      type: string
-                      enum: [raw]
+                transport: {$ref: '#/components/schemas/TransportInput'}
                 listenPort:
                   description: Internal VPN port; the agent management and core controller ports are rejected before persistence.
                   type: integer
@@ -122,42 +77,14 @@ paths:
         '401':
           description: Missing or invalid bearer token
         '409':
-          description: Stale revision, different RAW settings, configured XHTTP, or changed idempotent request
+          description: Stale revision, different connection settings, or changed idempotent request
         '503':
           description: Managed connection state unavailable
-  /api/v1/connection/endpoints:
-    get:
-      operationId: getConnectionEndpoints
-      summary: Read the desired VLESS endpoints and last verified runtime revision
-      responses:
-        '200':
-          description: Empty for idle. RAW comes first, followed by XHTTP if configured, including when disabled.
-          content:
-            application/json:
-              schema:
-                type: object
-                additionalProperties: false
-                required: [schemaVersion, revision, appliedRevision, endpoints]
-                properties:
-                  schemaVersion: {type: integer, enum: [1]}
-                  revision: {type: integer, format: int64, minimum: 1}
-                  appliedRevision: {type: integer, format: int64, minimum: 0}
-                  verifiedEndpoints:
-                    description: Last locally verified set when revisions or endpoint sets differ. Only enabled entries are active. An empty array means no listener is verified.
-                    type: array
-                    maxItems: 2
-                    items: {$ref: '#/components/schemas/Endpoint'}
-                  endpoints:
-                    type: array
-                    maxItems: 2
-                    items: {$ref: '#/components/schemas/Endpoint'}
-        '401': {description: Missing or invalid bearer token}
-        '503': {description: Managed connection state unavailable}
-  /api/v1/connection/endpoints/xhttp:
+  /api/v1/connection/transport:
     put:
-      operationId: setXHTTPEndpoint
-      summary: Enable or disable XHTTP for the entire managed connection
-      description: Requires RAW. Disable before changing the port or path. The agent retains independent REALITY keys across toggles and inherits the RAW target and server names.
+      operationId: changeConnectionTransport
+      summary: Replace the transport for all accesses on the existing listener
+      description: Preserves the port, REALITY material and users. An explicit rollback uses the same operation with the current revision. Existing flows may close.
       parameters:
         - $ref: '#/components/parameters/IdempotencyKey'
       requestBody:
@@ -167,17 +94,15 @@ paths:
             schema:
               type: object
               additionalProperties: false
-              required: [expectedRevision, enabled, listenPort, transport]
+              required: [expectedRevision, transport]
               properties:
                 expectedRevision: {type: integer, format: int64, minimum: 1}
-                enabled: {type: boolean}
-                listenPort: {type: integer, minimum: 1, maximum: 65535}
-                transport: {$ref: '#/components/schemas/XHTTPTransport'}
+                transport: {$ref: '#/components/schemas/TransportInput'}
       responses:
         '202': {$ref: '#/components/responses/AcceptedOperation'}
         '400': {description: Invalid settings, unsupported transport or conflicting port}
         '401': {description: Missing or invalid bearer token}
-        '409': {description: Stale revision, changed idempotent request, missing prerequisite or live port/path change}
+        '409': {description: Stale revision, changed idempotent request, missing connection or pending recovery}
         '503': {description: Managed connection state unavailable}
   /api/v1/system/stats:
     get:
@@ -534,13 +459,20 @@ components:
         type: {type: string, enum: [xhttp]}
         mode: {type: string, enum: [auto]}
         path: {type: string, maxLength: 128, pattern: '^/([a-zA-Z0-9_-]+/)+$'}
-    Endpoint:
+    TransportInput:
+      oneOf:
+        - $ref: '#/components/schemas/XHTTPTransport'
+        - type: object
+          additionalProperties: false
+          required: [type]
+          properties:
+            type: {type: string, enum: [raw]}
+    Connection:
       type: object
+      nullable: true
       additionalProperties: false
-      required: [id, enabled, protocol, transport, listenPort, reality]
+      required: [protocol, transport, listenPort, reality]
       properties:
-        id: {type: string, enum: [raw, xhttp]}
-        enabled: {type: boolean}
         protocol: {type: string, enum: [vless]}
         listenPort: {type: integer, minimum: 1, maximum: 65535}
         transport:
@@ -557,7 +489,7 @@ components:
           additionalProperties: false
           required: [publicKey, shortIds, serverNames]
           properties:
-            publicKey: {type: string}
+            publicKey: {type: string, description: Unpadded base64url X25519 public key}
             shortIds: {type: array, items: {type: string}}
             serverNames: {type: array, items: {type: string}}
     TelemetrySequence:
@@ -829,10 +761,17 @@ components:
           type: object
           required: [connectionCreate, userDelete, userRotate]
           properties:
-            connectionEndpointsVersion:
+            connectionTransports:
+              type: array
+              minItems: 1
+              uniqueItems: true
+              items: {type: string}
+              example: [raw, xhttp]
+              description: Available managed transport types for this agent
+            connectionTransportVersion:
               type: integer
               enum: [1]
-              description: Managed RAW and optional XHTTP endpoints with one shared access policy
+              description: Managed RAW or XHTTP creation and explicit transport replacement
             connectionCreate:
               type: boolean
             userDelete:

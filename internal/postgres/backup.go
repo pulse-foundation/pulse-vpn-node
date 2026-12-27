@@ -1,6 +1,7 @@
 package postgres
 
 import (
+	"bytes"
 	"context"
 	"crypto/rand"
 	"crypto/sha256"
@@ -12,7 +13,7 @@ import (
 	"time"
 )
 
-const BackupSchemaVersion = 8
+const BackupSchemaVersion = 9
 const maxBackupSize = 64 << 20
 
 // DatabaseBackup is a secret-bearing logical snapshot, never an HTTP/log DTO.
@@ -76,7 +77,7 @@ func (s *Store) ExportBackup(ctx context.Context) (DatabaseBackup, error) {
 		query       string
 		destination *json.RawMessage
 	}{
-		{"SELECT to_jsonb(s) FROM node_user_state s WHERE singleton", &result.State},
+		{"SELECT (to_jsonb(s) - 'vless_connection') || jsonb_build_object('connection_settings', s.vless_connection) FROM node_user_state s WHERE singleton", &result.State},
 		{"SELECT COALESCE(jsonb_agg(u ORDER BY name),'[]'::jsonb) FROM node_users u", &result.Users},
 		{"SELECT COALESCE(jsonb_agg(c ORDER BY uuid),'[]'::jsonb) FROM node_user_credentials c", &result.Credentials},
 		{"SELECT COALESCE(jsonb_agg(o ORDER BY revision),'[]'::jsonb) FROM node_user_operations o", &result.Operations},
@@ -169,33 +170,11 @@ func (s *Store) RestoreBackup(ctx context.Context, b DatabaseBackup, intent *Rec
 	if json.Unmarshal(b.State, &state) != nil || !state.Initialized || state.Revision != b.Revision {
 		return result, node.ErrInvalid
 	}
-	var connection []byte
-	if b.SchemaVersion < 8 {
-		if state.ConnectionSettings == nil || state.ConnectionEndpoints != nil {
-			return result, node.ErrInvalid
-		}
-		if string(state.ConnectionSettings) != "null" {
-			var legacy node.VLESS
-			if json.Unmarshal(state.ConnectionSettings, &legacy) != nil || len(legacy.Users) != 0 {
-				return result, node.ErrInvalid
-			}
-			connection, err = encodeEndpoints(&legacy)
-			if err != nil {
-				return result, node.ErrInvalid
-			}
-		}
-	} else {
-		if state.ConnectionEndpoints == nil || state.ConnectionSettings != nil {
-			return result, node.ErrInvalid
-		}
-		if string(state.ConnectionEndpoints) != "null" {
-			connection = state.ConnectionEndpoints
-		}
-	}
-	if _, err = decodeEndpoints(connection); err != nil || connection != nil && !state.ConnectionInitialized {
+	connection, err := restoreConnection(b.SchemaVersion, state.ConnectionSettings, state.ConnectionEndpoints)
+	if err != nil || connection != nil && !state.ConnectionInitialized {
 		return result, node.ErrInvalid
 	}
-	if _, err = tx.Exec(ctx, `UPDATE node_user_state SET initialized=true,revision=$1,applied_revision=0,connection_initialized=$2,connection_endpoints=$3,recovery_generation=$4,recovery_pending=$5,recovery_request_id=$6,recovery_request_hash=$7,recovery_restore_revision=$1 WHERE singleton`, revision, state.ConnectionInitialized, connection, id, result.Pending, requestID, requestHash); err != nil {
+	if _, err = tx.Exec(ctx, `UPDATE node_user_state SET initialized=true,revision=$1,applied_revision=0,connection_initialized=$2,vless_connection=$3,recovery_generation=$4,recovery_pending=$5,recovery_request_id=$6,recovery_request_hash=$7,recovery_restore_revision=$1 WHERE singleton`, revision, state.ConnectionInitialized, connection, id, result.Pending, requestID, requestHash); err != nil {
 		return result, sanitized(err)
 	}
 	for _, item := range []struct {
@@ -354,4 +333,47 @@ func verifyBackupSchema(ctx context.Context, tx pgx.Tx) error {
 		return node.ErrUnavailable
 	}
 	return nil
+}
+
+// Versions 6 and 7 stored implicit RAW. Version 8 wrapped RAW and an
+// optional XHTTP listener. Reject active XHTTP just as migration 009 does.
+func restoreConnection(version int, settings, endpoints json.RawMessage) ([]byte, error) {
+	if version == 8 {
+		if settings != nil || endpoints == nil {
+			return nil, node.ErrInvalid
+		}
+		if string(endpoints) == "null" {
+			return nil, nil
+		}
+		var stored struct {
+			SchemaVersion int             `json:"schemaVersion"`
+			RawID         string          `json:"rawId"`
+			Raw           json.RawMessage `json:"raw"`
+			XHTTP         *struct {
+				ID      string `json:"id"`
+				Enabled *bool  `json:"enabled"`
+			} `json:"xhttp"`
+		}
+		if json.Unmarshal(endpoints, &stored) != nil || stored.SchemaVersion != 1 || stored.RawID != "raw" || stored.Raw == nil || string(stored.Raw) == "null" ||
+			stored.XHTTP != nil && (stored.XHTTP.ID != "xhttp" || stored.XHTTP.Enabled == nil || *stored.XHTTP.Enabled) {
+			return nil, node.ErrInvalid
+		}
+		settings = stored.Raw
+	} else if settings == nil || endpoints != nil {
+		return nil, node.ErrInvalid
+	}
+	if string(settings) == "null" {
+		return nil, nil
+	}
+	if version == 9 {
+		_, err := decodeConnection(settings)
+		return settings, err
+	}
+	var legacy node.VLESS
+	decoder := json.NewDecoder(bytes.NewReader(settings))
+	decoder.DisallowUnknownFields()
+	if decoder.Decode(&legacy) != nil || legacy.Transport != (node.ConnectionTransport{}) || len(legacy.Users) != 0 {
+		return nil, node.ErrInvalid
+	}
+	return encodeConnection(&legacy)
 }

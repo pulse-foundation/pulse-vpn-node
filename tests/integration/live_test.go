@@ -87,6 +87,9 @@ func (l *lab) live(t *testing.T, name string) {
 				recovered = true
 			default:
 				if strings.HasPrefix(line, "FAIL: ") {
+					if name == "transport-live" {
+						t.Fatal(line)
+					}
 					t.Fatal("live probe assertion failed (diagnostics withheld)")
 				}
 				if strings.HasPrefix(line, "PASS: ") {

@@ -13,7 +13,7 @@ func TestRestoreWithoutCurrentIntentDoesNotServe(t *testing.T) {
 	if _, err := source.InitializeManaged(ctx, nil); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := source.CreateConnection(ctx, connectionRequest(1, "connection")); err != nil {
+	if _, err := source.CreateConnection(ctx, connectionRequest(1, "connection"), allowPort); err != nil {
 		t.Fatal(err)
 	}
 	if _, err := source.Change(ctx, node.UserChange{Key: "alice", Name: "alice", UUID: testUUID, Enabled: true, ExpectedRevision: 2}); err != nil {

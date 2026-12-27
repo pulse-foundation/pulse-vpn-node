@@ -8,6 +8,8 @@ import (
 	"io"
 	"net/http"
 	"regexp"
+	"strconv"
+	"strings"
 )
 
 const maxSnapshotBytes = 8 << 20
@@ -15,6 +17,7 @@ const maxSnapshotConnections = 16384
 const maxSweepDeletes = 128
 
 var connectionIDPattern = regexp.MustCompile(`^[a-zA-Z0-9_-]{1,128}$`)
+var listenerPattern = regexp.MustCompile(`^` + listenerPrefix + `[1-9][0-9]*$`)
 var inboundUserPattern = regexp.MustCompile(`^[a-zA-Z0-9_-]{1,64}$`)
 
 type trackedConnection struct {
@@ -23,12 +26,25 @@ type trackedConnection struct {
 	Download json.RawMessage `json:"download"`
 	Start    json.RawMessage `json:"start"`
 	Metadata *struct {
+		Type        string  `json:"type"`
+		InboundName *string `json:"inboundName"`
 		InboundUser *string `json:"inboundUser"`
 	} `json:"metadata"`
 }
 
+// REALITY opens internal connections without a listener or a user. Missing
+// metadata is not evidence that a tracker is internal.
+func (conn trackedConnection) internal() bool {
+	return conn.Metadata.Type == "Inner" && conn.Metadata.InboundName != nil &&
+		*conn.Metadata.InboundName == "" && *conn.Metadata.InboundUser == ""
+}
+
 func (c *Controller) SweepRevoked(ctx context.Context, names []string) (int, error) {
-	if len(names) == 0 {
+	return c.sweep(ctx, names, 0)
+}
+
+func (c *Controller) sweep(ctx context.Context, names []string, retiredThrough uint64) (int, error) {
+	if len(names) == 0 && retiredThrough == 0 {
 		return 0, nil
 	}
 	revoked := make(map[string]bool, len(names))
@@ -42,9 +58,30 @@ func (c *Controller) SweepRevoked(ctx context.Context, names []string) (int, err
 	if err != nil {
 		return 0, err
 	}
+	// Validate the full snapshot before closing anything. A newer activation
+	// can already be serving, even when the previous reload was ambiguous.
+	retired := make(map[string]bool)
+	if retiredThrough != 0 {
+		for _, conn := range connections {
+			if conn.internal() {
+				continue
+			}
+			if conn.Metadata.InboundName == nil {
+				return 0, errors.New("unverified inbound listener identity")
+			}
+			name := *conn.Metadata.InboundName
+			epoch, err := strconv.ParseUint(strings.TrimPrefix(name, listenerPrefix), 10, 64)
+			if err != nil || !listenerPattern.MatchString(name) {
+				return 0, errors.New("unverified inbound listener identity")
+			}
+			if epoch <= retiredThrough {
+				retired[conn.ID] = true
+			}
+		}
+	}
 	closed := 0
 	for _, conn := range connections {
-		if !revoked[*conn.Metadata.InboundUser] {
+		if !revoked[*conn.Metadata.InboundUser] && !retired[conn.ID] {
 			continue
 		}
 		if closed == maxSweepDeletes {

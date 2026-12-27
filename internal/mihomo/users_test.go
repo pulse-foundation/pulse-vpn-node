@@ -8,7 +8,9 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"os"
+	"os/exec"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"sync/atomic"
 	"testing"
@@ -375,6 +377,153 @@ func TestApplyUsersRejectsInvalidUsersBeforeReload(t *testing.T) {
 	}
 }
 
+func TestActivationNameChangesWithTransport(t *testing.T) {
+	p := &Process{listenerName: listenerPrefix + "1", epoch: 1}
+	before := &node.VLESS{Transport: node.ConnectionTransport{Type: "xhttp", Mode: "auto", Path: "/test/"}}
+	after := copyVLESS(before)
+	if p.activationName(after, before) != p.listenerName {
+		t.Fatal("changed activation during a user edit")
+	}
+	after.Transport.Path = "/next/"
+	if p.activationName(after, before) == p.listenerName {
+		t.Fatal("reused old path activation")
+	}
+	p.activationUncertain = true
+	if p.activationName(before, before) == p.listenerName {
+		t.Fatal("reused uncertain activation")
+	}
+}
+
+func TestSamePortReloadRequiresReplacement(t *testing.T) {
+	var calls atomic.Int32
+	p, vpn, reject := liveProcess(t, func(w http.ResponseWriter, r *http.Request) {
+		calls.Add(1)
+		var body struct {
+			Payload string `json:"payload"`
+		}
+		if json.NewDecoder(r.Body).Decode(&body) != nil || !strings.Contains(body.Payload, `"listeners":[]`) || !strings.Contains(body.Payload, `"rules":["MATCH,REJECT"]`) {
+			t.Error("replacement did not first withdraw the old listener and deny new flows")
+		}
+		w.WriteHeader(204)
+	})
+	next := copyVLESS(vpn)
+	next.Transport = node.ConnectionTransport{Type: "xhttp", Mode: "auto", Path: "/test/"}
+	if err := os.WriteFile(reject, []byte("reject"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	if p.ApplyState(t.Context(), next) == nil || p.VerifiedConnection() == nil || calls.Load() != 0 {
+		t.Fatal("withdrawal before validation")
+	}
+	if err := os.Remove(reject); err != nil {
+		t.Fatal(err)
+	}
+	if p.ApplyState(t.Context(), next) == nil || p.VerifiedConnection() != nil || calls.Load() != 1 {
+		t.Fatal("verified unchanged socket after transport change")
+	}
+	if p.ApplyState(t.Context(), next) == nil || p.VerifiedConnection() != nil || calls.Load() != 2 {
+		t.Fatal("verified unchanged socket after ambiguous retry")
+	}
+}
+
+func TestSweepRetiredActivationOnly(t *testing.T) {
+	for _, name := range []string{"pulse-vless-1", "unknown", ""} {
+		var deleted atomic.Int32
+		srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			if r.Method == http.MethodDelete {
+				if r.URL.Path != "/connections/two" {
+					t.Error("attempt to close unrelated session")
+				}
+				deleted.Add(1)
+				w.WriteHeader(204)
+				return
+			}
+			fmt.Fprintf(w, `{"connections":[{"id":"one","metadata":{"inboundUser":"alice","inboundName":"pulse-vless-2"}},{"id":"two","metadata":{"inboundUser":"alice","inboundName":%q}}]}`, name)
+		}))
+		n, err := NewController(srv.URL, "").sweep(context.Background(), nil, 1)
+		srv.Close()
+		if name == listenerPrefix+"1" {
+			if err != nil || n != 1 || deleted.Load() != 1 {
+				t.Fatal("endpoint withdrawal affected the wrong session")
+			}
+		} else if err == nil || n != 0 || deleted.Load() != 0 {
+			t.Fatal("unverified inbound metadata accepted")
+		}
+	}
+}
+
+func TestSweepRetiredWithRealityTrackers(t *testing.T) {
+	for _, tracker := range []string{
+		`{"type":"Inner","inboundName":"","inboundUser":""}`,
+		`{"type":"VLESS","inboundName":"","inboundUser":""}`,
+		`{"type":"Inner","inboundUser":""}`,
+		`{"type":"Inner","inboundName":"","inboundUser":"alice"}`,
+		`{"type":"Inner","inboundName":"","inboundUser":null}`,
+	} {
+		t.Run(tracker, func(t *testing.T) {
+			var deleted []string
+			srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				if r.Method == http.MethodDelete {
+					deleted = append(deleted, r.URL.Path)
+					w.WriteHeader(204)
+					return
+				}
+				fmt.Fprintf(w, `{"connections":[
+					{"id":"revoked","metadata":{"type":"VLESS","inboundName":"pulse-vless-2","inboundUser":"bob"}},
+					{"id":"old","metadata":{"type":"VLESS","inboundName":"pulse-vless-1","inboundUser":"alice"}},
+					{"id":"current","metadata":{"type":"VLESS","inboundName":"pulse-vless-2","inboundUser":"alice"}},
+					{"id":"internal","metadata":%s}]}`, tracker)
+			}))
+			t.Cleanup(srv.Close)
+			n, err := NewController(srv.URL, "").sweep(t.Context(), []string{"bob"}, 1)
+			if tracker == `{"type":"Inner","inboundName":"","inboundUser":""}` {
+				if err != nil || n != 2 || strings.Join(deleted, ",") != "/connections/revoked,/connections/old" {
+					t.Fatal("mixed snapshot did not close exactly the revoked and retired sessions")
+				}
+			} else if err == nil || n != 0 || len(deleted) != 0 {
+				t.Fatal("incomplete tracker bypassed snapshot validation")
+			}
+		})
+	}
+}
+
+func TestRetryUserReloadPreservesLiveActivation(t *testing.T) {
+	if runtime.GOOS != "linux" {
+		t.Skip("listener ownership requires Linux procfs")
+	}
+	var applies, deletes atomic.Int32
+	p, vpn, _ := liveProcess(t, func(w http.ResponseWriter, r *http.Request) {
+		switch r.Method {
+		case http.MethodPut:
+			var body struct{ Payload string }
+			if json.NewDecoder(r.Body).Decode(&body) != nil ||
+				!strings.Contains(body.Payload, `"name":"pulse-vless-1"`) ||
+				!strings.Contains(body.Payload, `"bob"`) {
+				t.Error("user reload withdrew or replaced the listener")
+			}
+			if applies.Add(1) == 1 {
+				w.WriteHeader(500)
+				return
+			}
+			w.WriteHeader(204)
+		case http.MethodGet:
+			w.Write([]byte(`{"connections":[{"id":"alice","metadata":{"type":"VLESS","inboundName":"pulse-vless-1","inboundUser":"alice"}}]}`))
+		case http.MethodDelete:
+			deletes.Add(1)
+			w.WriteHeader(204)
+		}
+	})
+	users := append(vpn.Users, node.User{Name: "bob", UUID: "f47ac10b-58cc-4372-a567-0e02b2c3d480"})
+	if err := p.ApplyUsers(t.Context(), users); err == nil || p.VerifiedConnection() != nil {
+		t.Fatal("ambiguous reload counted as verified")
+	}
+	if err := p.ApplyUsers(t.Context(), users); err != nil || p.VerifiedConnection() == nil || applies.Load() != 2 {
+		t.Fatal("user retry did not verify the original listener", err)
+	}
+	if n, err := p.SweepRevoked(t.Context(), []string{"previous"}); err != nil || n != 0 || deletes.Load() != 0 {
+		t.Fatal("retry closed Alice's session", err)
+	}
+}
+
 func TestApplyStateOccupiedPortPreservesVerifiedRuntime(t *testing.T) {
 	var calls atomic.Int32
 	p, vpn, _ := liveProcess(t, func(w http.ResponseWriter, r *http.Request) { calls.Add(1); w.WriteHeader(204) })
@@ -398,5 +547,90 @@ func TestApplyStateOccupiedPortPreservesVerifiedRuntime(t *testing.T) {
 	}
 	if _, err = p.Ready(context.Background()); err != nil {
 		t.Fatal("occupied-port failure broke verified listener")
+	}
+}
+
+func TestTransportCleanupIndependentOfListenerApply(t *testing.T) {
+	if runtime.GOOS != "linux" {
+		t.Skip("listener ownership requires Linux procfs")
+	}
+	for _, failBind := range []bool{false, true} {
+		t.Run(fmt.Sprintf("failed-bind-%t", failBind), func(t *testing.T) {
+			// The controller test double owns actual sockets in this process, so
+			// listener verification uses the same procfs checks as the child.
+			old, err := net.Listen("tcp", "127.0.0.1:0")
+			if err != nil {
+				t.Fatal(err)
+			}
+			t.Cleanup(func() { old.Close() })
+			address := old.Addr().String()
+			var applies, deleted atomic.Int32
+			srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				switch r.Method {
+				case http.MethodPut:
+					switch applies.Add(1) {
+					case 1:
+						old.Close()
+					case 2:
+						if failBind {
+							w.WriteHeader(500)
+							return
+						}
+						current, err := net.Listen("tcp", address)
+						if err != nil {
+							t.Error("could not bind replacement")
+							w.WriteHeader(500)
+							return
+						}
+						t.Cleanup(func() { current.Close() })
+					default:
+						t.Error("reapplied configuration during cleanup")
+					}
+					w.WriteHeader(204)
+				case http.MethodDelete:
+					if r.URL.Path == "/connections/new" {
+						t.Error("closed new session")
+					}
+					deleted.Add(1)
+					w.WriteHeader(204)
+				case http.MethodGet:
+					if r.URL.Path == "/version" {
+						fmt.Fprintf(w, `{"version":%q}`, Version)
+						return
+					}
+					sessions := []map[string]any{}
+					for i := deleted.Load(); i < 129; i++ {
+						sessions = append(sessions, map[string]any{"id": fmt.Sprintf("old-%d", i), "metadata": map[string]string{"inboundName": "pulse-vless-1", "inboundUser": "alice"}})
+					}
+					if !failBind {
+						sessions = append(sessions, map[string]any{"id": "new", "metadata": map[string]string{"inboundName": "pulse-vless-2", "inboundUser": "alice"}})
+					}
+					json.NewEncoder(w).Encode(map[string]any{"connections": sessions})
+				}
+			}))
+			t.Cleanup(srv.Close)
+			vpn := &node.VLESS{Listen: "127.0.0.1", Port: old.Addr().(*net.TCPAddr).Port, Reality: node.Reality{Destination: "target:8443", PrivateKey: "a2tra2tra2tra2tra2tra2tra2tra2tra2tra2tra2s", ShortIDs: []string{"abcd"}, ServerNames: []string{"target.test"}}}
+			p := &Process{
+				cmd:        &exec.Cmd{Process: &os.Process{Pid: os.Getpid()}},
+				controller: NewController(srv.URL, "test"), controllerAddress: strings.TrimPrefix(srv.URL, "http://"),
+				binary: fakeCore(t, "exit 0"), configPath: filepath.Join(t.TempDir(), "config.json"),
+				startupVLESS: vpn, listenerName: listenerPrefix + "1", epoch: 1, operations: make(chan struct{}, 1), lifetime: t.Context(),
+			}
+			p.operations <- struct{}{}
+			next := copyVLESS(vpn)
+			next.Transport = node.ConnectionTransport{Type: "xhttp", Mode: "auto", Path: "/test/"}
+			if err = p.ApplyState(t.Context(), next); (err != nil) != failBind || (p.VerifiedConnection() == nil) != failBind || deleted.Load() != 0 {
+				t.Fatal("listener application depended on cleanup or published an unverified bind")
+			}
+			if n, err := p.SweepRevoked(t.Context(), nil); err == nil || n != 128 {
+				t.Fatal("missing bounded cleanup")
+			}
+			if n, err := p.SweepRevoked(t.Context(), nil); err != nil || n != 1 {
+				t.Fatal("did not finish old sessions")
+			}
+			if n, err := p.SweepRevoked(t.Context(), nil); err != nil || n != 0 || applies.Load() != 2 || deleted.Load() != 129 || (p.VerifiedConnection() == nil) != failBind {
+				t.Fatal("cleanup changed listener or closed unrelated sessions")
+			}
+		})
 	}
 }

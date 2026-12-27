@@ -108,13 +108,13 @@ func TestTrafficLastActivitySurvivesPruningRestartAndBackup(t *testing.T) {
 	assertActivity(t, target, "2026-10-30T12:00:01Z")
 }
 
-func TestTrafficActivityMigrationPreservesExistingTotals(t *testing.T) {
-	s, _ := openTestStore(t)
+func migrateFixture(t *testing.T, s *Store, version int) {
+	t.Helper()
 	ctx := context.Background()
 	if _, err := s.pool.Exec(ctx, `CREATE TABLE node_schema_migrations(version integer PRIMARY KEY,checksum bytea NOT NULL,applied_at timestamptz NOT NULL DEFAULT now())`); err != nil {
 		t.Fatal(err)
 	}
-	for i, file := range schemaMigrationFiles[:6] {
+	for i, file := range schemaMigrationFiles[:version] {
 		raw, err := migrationFiles.ReadFile(file)
 		if err != nil {
 			t.Fatal(err)
@@ -127,7 +127,13 @@ func TestTrafficActivityMigrationPreservesExistingTotals(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	if _, err := s.Initialize(ctx, []node.User{{Name: "alice", UUID: testUUID}}); err != nil {
+}
+
+func TestTrafficActivityMigrationPreservesExistingTotals(t *testing.T) {
+	s, _ := openTestStore(t)
+	migrateFixture(t, s, 6)
+	ctx := context.Background()
+	if _, err := s.pool.Exec(ctx, "INSERT INTO node_users(name,uuid,enabled) VALUES('alice',$1,true)", testUUID); err != nil {
 		t.Fatal(err)
 	}
 	if _, err := s.pool.Exec(ctx, "INSERT INTO node_traffic_totals(user_name,upload_bytes,download_bytes) VALUES('alice',100,200)"); err != nil {
@@ -160,7 +166,7 @@ func TestTrafficActivityRestorePreviousSchema(t *testing.T) {
 	}
 	assertTraffic(t, target, 100, 200, 1, 0) // restore starts a new accounting baseline
 	assertActivity(t, target, "")
-	for _, version := range []int{5, 8} {
+	for _, version := range []int{5, 10} {
 		backup.SchemaVersion = version
 		if _, err = target.RestoreBackup(ctx, backup, nil); err == nil {
 			t.Fatalf("unsupported backup schema %d accepted", version)

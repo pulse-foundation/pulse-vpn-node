@@ -186,17 +186,24 @@ func (s *liveSessions) echo() error {
 	}
 	return s.udp.echo()
 }
-func (s *liveSessions) revoked() error {
+func (s *tcpSession) revoked() error {
 	// A successful read of zero bytes/EOF proves TCP closure, rather than relying on
 	// a timeout which could merely be a temporarily stalled connection.
-	_ = s.tcp.conn.SetReadDeadline(time.Now().Add(10 * time.Second))
+	_ = s.conn.SetReadDeadline(time.Now().Add(10 * time.Second))
 	var b [1]byte
-	_, err := s.tcp.reader.Read(b[:])
+	_, err := s.reader.Read(b[:])
 	if err == nil {
 		return errors.New("revoked TCP connection still readable")
 	}
 	if timeout, ok := err.(net.Error); ok && timeout.Timeout() {
 		return errors.New("revoked TCP connection was not closed")
+	}
+	return nil
+}
+
+func (s *liveSessions) revoked() error {
+	if err := s.tcp.revoked(); err != nil {
+		return err
 	}
 	return s.udp.revoked()
 }

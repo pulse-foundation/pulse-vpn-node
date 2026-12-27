@@ -6,6 +6,7 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"net/http/httptest"
+	"slices"
 	"strings"
 	"testing"
 	"testing/synctest"
@@ -90,7 +91,7 @@ func TestConnectionAbsentOrInvalid(t *testing.T) {
 			if w.Code != tc.code {
 				t.Fatalf("got %d", w.Code)
 			}
-			if tc.absent && strings.TrimSpace(w.Body.String()) != `{"schemaVersion":1,"connection":null}` {
+			if tc.absent && strings.TrimSpace(w.Body.String()) != `{"schemaVersion":1,"revision":0,"appliedRevision":0,"connection":null,"desiredConnection":null}` {
 				t.Fatal("missing explicit null")
 			}
 			if tc.code == 503 && strings.TrimSpace(w.Body.String()) != "connection settings unavailable" {
@@ -100,12 +101,22 @@ func TestConnectionAbsentOrInvalid(t *testing.T) {
 	}
 }
 
-type managedAPIStore struct{ apiUsers }
+type managedAPIStore struct {
+	apiUsers
+	snapshot node.UserSnapshot
+}
+
+func (s *managedAPIStore) Snapshot(context.Context) (node.UserSnapshot, error) {
+	return s.snapshot, nil
+}
 
 func (s *managedAPIStore) InitializeManaged(ctx context.Context, _ *node.VLESS) (node.UserSnapshot, error) {
 	return s.Snapshot(ctx)
 }
-func (s *managedAPIStore) CreateConnection(_ context.Context, c node.ConnectionChange) (node.Operation, error) {
+func (s *managedAPIStore) CreateConnection(_ context.Context, c node.ConnectionChange, validatePort func(int) error) (node.Operation, error) {
+	if err := validatePort(c.ListenPort); err != nil {
+		return node.Operation{}, err
+	}
 	if _, err := c.NewSettings(); err != nil {
 		return node.Operation{}, err
 	}
@@ -118,6 +129,73 @@ func (*managedAPIRuntime) ApplyUsers(context.Context, []node.User) error       {
 func (*managedAPIRuntime) SweepRevoked(context.Context, []string) (int, error) { return 0, nil }
 func (*managedAPIRuntime) ApplyState(context.Context, *node.VLESS) error       { return nil }
 func (*managedAPIRuntime) ReservedPorts() []int                                { return []int{19090} }
+
+func (s *managedAPIStore) ChangeTransport(_ context.Context, c node.TransportChange, _ func(int) error) (node.Operation, error) {
+	if _, err := c.Transport.Settings(); err != nil {
+		return node.Operation{}, err
+	}
+	return node.Operation{Revision: 4, State: "queued"}, nil
+}
+
+func TestTransportAPI(t *testing.T) {
+	store := &managedAPIStore{}
+	settings := connectionSettings()
+	settings.Transport = node.ConnectionTransport{Type: "xhttp", Mode: "auto", Path: "/test/"}
+	store.snapshot = node.UserSnapshot{Revision: 3, Managed: true, Connection: settings}
+	manager := node.NewUserManager(store, &managedAPIRuntime{})
+	handler := NewWithServices("token", false, func(context.Context) (string, error) { return "", node.ErrUnavailable }, Services{Users: manager})
+	request := func(method, path, body, key string) *httptest.ResponseRecorder {
+		req := httptest.NewRequest(method, "/api/v1/"+path, strings.NewReader(body))
+		req.Header.Set("Authorization", "Bearer token")
+		if key != "" {
+			req.Header.Set("Idempotency-Key", key)
+		}
+		out := httptest.NewRecorder()
+		handler.ServeHTTP(out, req)
+		return out
+	}
+	statusResponse := request("GET", "status", "", "")
+	var status Status
+	if statusResponse.Code != 503 || json.Unmarshal(statusResponse.Body.Bytes(), &status) != nil || status.Status != "degraded" || !slices.Equal(status.Capabilities.ConnectionTransports, []string{"raw", "xhttp"}) || status.Capabilities.ConnectionTransportVersion != 1 {
+		t.Fatal("missing transport capability during degraded runtime")
+	}
+	if request("GET", "users", "", "").Code != 200 {
+		t.Fatal("degraded runtime blocked access to latest revision")
+	}
+	response := request("GET", "connection", "", "")
+	var view node.ConnectionView
+	if response.Code != 200 || json.Unmarshal(response.Body.Bytes(), &view) != nil || view.Connection != nil || view.Revision != 3 || view.AppliedRevision != 0 || view.DesiredConnection.Transport != settings.Transport {
+		t.Fatal("missing pending transport")
+	}
+	for _, secret := range []string{"privateKey", "destination", "uuid", settings.Reality.PrivateKey} {
+		if strings.Contains(response.Body.String(), secret) {
+			t.Fatal("private fields exposed")
+		}
+	}
+	body := `{"expectedRevision":3,"transport":{"type":"raw"}}`
+	for _, tc := range []struct {
+		body, key string
+		want      int
+	}{
+		{body, "rollback", 202}, {body, "", 400},
+		{`{"expectedRevision":3,"transport":{"type":"xhttp","mode":"auto","path":"/test/"}}`, "change", 202},
+		{`{"expectedRevision":3,"transport":{"type":"raw","flow":"xtls-rprx-vision"}}`, "flow", 400},
+		{`{"expectedRevision":3,"transport":{"type":"raw","mode":null}}`, "mode", 400},
+		{`{"expectedRevision":3,"transport":{"type":"raw","path":""}}`, "empty", 400},
+		{`{"expectedRevision":3,"transport":{"type":"unsupported"}}`, "unknown", 400},
+		{`{"expectedRevision":3,"transport":{"type":"raw"},"listenPort":8443}`, "port", 400},
+		{`{"expectedRevision":3,"transport":{"type":"xhttp","mode":"auto","path":"bad"}}`, "path", 400},
+		{`{"expectedRevision":3,"transport":{"type":"xhttp","mode":"auto","path":"/test/","extra":{}}}`, "extra", 400},
+	} {
+		out := request("PUT", "connection/transport", tc.body, tc.key)
+		if out.Code != tc.want || tc.want == 202 && out.Header().Get("Location") != "/api/v1/operations/4" {
+			t.Fatalf("transport request got %d want %d", out.Code, tc.want)
+		}
+	}
+	if request("GET", "connection/endpoints", "", "").Code != 404 || request("PUT", "connection/endpoints/xhttp", body, "old").Code != 404 {
+		t.Fatal("obsolete endpoint API available")
+	}
+}
 
 func TestManagedIdleConnectionAPI(t *testing.T) {
 	manager := node.NewUserManager(&managedAPIStore{}, &managedAPIRuntime{}, 18080)
@@ -145,7 +223,7 @@ func TestManagedIdleConnectionAPI(t *testing.T) {
 		}
 		if tc.path == "/api/v1/status" {
 			var status Status
-			if json.Unmarshal(out.Body.Bytes(), &status) != nil || status.Status != "ready" || status.VPNConfigured || !status.Capabilities.ConnectionCreate || !status.Capabilities.UserDelete || !status.Capabilities.UserRotate {
+			if json.Unmarshal(out.Body.Bytes(), &status) != nil || status.Status != "ready" || status.VPNConfigured || !slices.Equal(status.Capabilities.ConnectionTransports, []string{"raw", "xhttp"}) || status.Capabilities.ConnectionTransportVersion != 1 || !status.Capabilities.ConnectionCreate || !status.Capabilities.UserDelete || !status.Capabilities.UserRotate {
 				t.Fatal("idle status or managed capabilities incorrect")
 			}
 		}

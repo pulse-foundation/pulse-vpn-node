@@ -68,6 +68,20 @@ func (p *Process) ReservedPorts() []int {
 	return []int{n}
 }
 
+// VerifiedConnection returns only known serving settings after a failed apply.
+func (p *Process) VerifiedConnection() *node.VLESS {
+	p.stateMu.RLock()
+	defer p.stateMu.RUnlock()
+	if p.uncertain || p.lifetime.Err() != nil {
+		return nil
+	}
+	v := copyVLESS(p.startupVLESS)
+	if v != nil {
+		v.Users = nil
+	}
+	return v
+}
+
 // ApplyState is the single mutation path for both the listener and all users.
 // Candidate verification uses candidate settings, never the previous listener.
 func (p *Process) ApplyState(ctx context.Context, candidate *node.VLESS) error {
@@ -79,29 +93,51 @@ func (p *Process) ApplyState(ctx context.Context, candidate *node.VLESS) error {
 	candidate = copyVLESS(candidate)
 	p.stateMu.RLock()
 	previous := copyVLESS(p.startupVLESS)
-	uncertain := p.uncertain
 	p.stateMu.RUnlock()
+	if candidate != nil && candidate.Validate() != nil {
+		return errors.New("invalid live configuration")
+	}
+	if previous != nil && (candidate == nil || previous.Port != candidate.Port || previous.Listen != candidate.Listen) {
+		return errors.New("cannot change the VLESS listen address")
+	}
+	return p.reload(ctx, candidate, previous)
+}
+
+func (p *Process) activationName(candidate, previous *node.VLESS) string {
+	if candidate == nil {
+		return ""
+	}
+	if !p.activationUncertain && previous != nil && previous.EffectiveTransport() == candidate.EffectiveTransport() {
+		return p.listenerName
+	}
+	p.epoch++
+	return listenerPrefix + strconv.FormatUint(p.epoch, 10)
+}
+
+func (p *Process) reload(ctx context.Context, candidate, previous *node.VLESS) error {
+	var before string
 	if candidate != nil {
-		if candidate.Validate() != nil {
-			return errors.New("invalid live configuration")
-		}
-		_, controllerPort, _ := net.SplitHostPort(p.controllerAddress)
-		if strconv.Itoa(candidate.Port) == controllerPort {
-			return errors.New("VLESS port conflicts with core controller")
-		}
-		if previous == nil || previous.Address() != candidate.Address() {
-			// An earlier ambiguous controller reply may have bound the candidate already.
-			// Only accept that case if this child demonstrably owns the port.
-			if !uncertain || ownsListener(ctx, p.cmd.Process.Pid, candidate.Port) != nil {
-				listener, err := net.Listen("tcp", candidate.Address())
-				if err != nil {
-					return errors.New("VLESS listen address is unavailable")
-				}
-				_ = listener.Close()
-			}
+		var err error
+		before, err = listenerInode(ctx, p.cmd.Process.Pid, candidate.Port)
+		if err != nil {
+			return err
 		}
 	}
-	data, err := render(p.controllerAddress, p.controller.secret, candidate)
+	if before == "" && (previous != nil || p.activationUncertain) {
+		p.retiredThrough = p.epoch
+		// The last verified listener is gone. Even a failed preflight must not
+		// publish it again as active.
+		p.stateMu.Lock()
+		p.uncertain = true
+		p.stateMu.Unlock()
+		p.activationUncertain = true
+	}
+	if err := preflight(candidate, p.ReservedPorts()[0], before != ""); err != nil {
+		return err
+	}
+	priorEpoch := p.epoch
+	name := p.activationName(candidate, previous)
+	data, err := render(p.controllerAddress, p.controller.secret, candidate, name)
 	if err != nil {
 		return errors.New("invalid live user configuration")
 	}
@@ -127,6 +163,16 @@ func (p *Process) ApplyState(ctx context.Context, candidate *node.VLESS) error {
 	p.stateMu.Lock()
 	p.uncertain = true
 	p.stateMu.Unlock()
+	// Mihomo binds new inbound names before removing retired ones. A
+	// same-port replacement must withdraw the old listener first, after
+	// candidate validation. Keep both calls inside the same writer operation.
+	p.activationUncertain = name != p.listenerName
+	if before != "" && p.activationUncertain {
+		if err := p.withdrawListener(ctx, candidate.Port); err != nil {
+			return err
+		}
+		p.retiredThrough = priorEpoch
+	}
 	if err := p.controller.Apply(ctx, data); err != nil {
 		return err
 	}
@@ -141,8 +187,25 @@ func (p *Process) ApplyState(ctx context.Context, candidate *node.VLESS) error {
 	}
 	p.stateMu.Lock()
 	p.startupVLESS = copyVLESS(candidate)
+	p.listenerName = name
+	p.activationUncertain = false
 	p.uncertain = false
 	p.stateMu.Unlock()
+	return nil
+}
+
+func (p *Process) withdrawListener(ctx context.Context, port int) error {
+	idle, err := render(p.controllerAddress, p.controller.secret, nil, "")
+	if err != nil {
+		return errors.New("cannot render idle configuration")
+	}
+	if err = p.controller.Apply(ctx, idle); err != nil {
+		return err
+	}
+	inode, err := listenerInode(ctx, p.cmd.Process.Pid, port)
+	if err != nil || inode != "" {
+		return errors.New("VLESS listener withdrawal unverified")
+	}
 	return nil
 }
 
@@ -154,7 +217,7 @@ func (p *Process) SweepRevoked(ctx context.Context, names []string) (int, error)
 		return 0, err
 	}
 	defer release()
-	return p.controller.SweepRevoked(ctx, names)
+	return p.controller.sweep(ctx, names, p.retiredThrough)
 }
 
 var _ node.UserRuntime = (*Process)(nil)

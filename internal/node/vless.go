@@ -12,11 +12,13 @@ import (
 
 const VisionFlow = "xtls-rprx-vision"
 
+// VLESS has one listener and one credential set. Legacy startup files omit transport.
 type VLESS struct {
-	Listen  string  `json:"listen"`
-	Port    int     `json:"port"`
-	Users   []User  `json:"users"`
-	Reality Reality `json:"reality"`
+	Transport ConnectionTransport `json:"transport,omitzero"`
+	Listen    string              `json:"listen"`
+	Port      int                 `json:"port"`
+	Users     []User              `json:"users"`
+	Reality   Reality             `json:"reality"`
 }
 
 type User struct {
@@ -79,7 +81,19 @@ func (v VLESS) Validate() error {
 			return errors.New("invalid REALITY server name")
 		}
 	}
+	t := v.EffectiveTransport()
+	normalized, err := (TransportInput{Type: t.Type, Mode: t.Mode, Path: t.Path}).Settings()
+	if err != nil || normalized != t {
+		return ErrInvalid
+	}
 	return nil
+}
+
+func (v VLESS) EffectiveTransport() ConnectionTransport {
+	if v.Transport == (ConnectionTransport{}) {
+		return ConnectionTransport{Type: TransportRAW, Flow: VisionFlow}
+	}
+	return v.Transport
 }
 
 func dnsName(name string) bool {

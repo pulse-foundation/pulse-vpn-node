@@ -6,7 +6,7 @@ description: Use when changing Pulse VPN Node's Mihomo configuration, controller
 # Mihomo runtime workflow
 
 Read `docs/architecture.md` in the repository for package ownership and runtime-state semantics.
-This workflow targets a separate core executable and VLESS + REALITY over raw TCP.
+This workflow targets a separate core executable and VLESS + REALITY over RAW or XHTTP.
 
 ## Identify the affected boundary
 
@@ -30,6 +30,10 @@ exist. Keep render, controller, and process responsibilities separate inside `in
 4. Persist completion for that specific revision. On failure, preserve desired intent, expose runtime
    health separately, and perform only bounded, verified recovery. Recover from a DB failure after a
    successful core change without falsely marking a newer revision applied.
+
+For transport replacement, verify that the child replaced its socket on the same port. Deny new
+streams from retired activations and sweep their trackers by inbound name and ID. Check that the
+previous profile fails, the new one works and user-only edits preserve unrelated sessions.
 
 For disabling users, remove credentials before closing their tracked connections. Keep revoked
 identities in subsequent sweeps for sessions that become visible late. Report credential application

@@ -30,7 +30,8 @@ type UserManager struct {
 	status             UserRuntimeStatus
 	applied            UserSnapshot // writer-owned; never exposed to HTTP callers
 	cleanup            UserSnapshot // latest attempted intent, including an uncertain reload
-	connection         *Connection  // protected by mu, verified applied public state
+	verifiedVersion    uint64       // incremented on every local topology publication under mu
+	verified           *VLESS       // immutable verified connection, protected by mu
 	recorded           bool
 	now                func() time.Time
 	expiryObservations []AccessExpiryObservation
@@ -44,28 +45,28 @@ func (m *UserManager) Managed() bool { _, ok := m.store.(ManagedStore); return o
 func (m *UserManager) Connection() *Connection {
 	m.mu.RLock()
 	defer m.mu.RUnlock()
-	if m.connection == nil {
-		return nil
-	}
-	c := *m.connection
-	c.Reality.ServerNames = append([]string(nil), c.Reality.ServerNames...)
-	c.Reality.ShortIDs = append([]string(nil), c.Reality.ShortIDs...)
-	return &c
+	public, _ := DescribeConnection(m.verified)
+	return public
 }
+
 func (m *UserManager) CreateConnection(ctx context.Context, c ConnectionChange) (Operation, error) {
 	store, ok := m.store.(ManagedStore)
 	if !ok {
 		return Operation{}, ErrUnavailable
 	}
+	return store.CreateConnection(ctx, c, m.validatePort)
+}
+func (m *UserManager) validatePort(port int) error {
 	runtime, ok := m.runtime.(ManagedRuntime)
 	if !ok {
-		return Operation{}, ErrUnavailable
+		return ErrUnavailable
 	}
-	if slices.Contains(m.reservedPorts, c.ListenPort) || slices.Contains(runtime.ReservedPorts(), c.ListenPort) {
-		return Operation{}, ErrInvalid
+	if slices.Contains(m.reservedPorts, port) || slices.Contains(runtime.ReservedPorts(), port) {
+		return ErrInvalid
 	}
-	return store.CreateConnection(ctx, c)
+	return nil
 }
+
 func (m *UserManager) Status() UserRuntimeStatus {
 	m.mu.RLock()
 	defer m.mu.RUnlock()
@@ -135,9 +136,10 @@ func (m *UserManager) step(ctx context.Context) bool {
 			m.cleanup = snapshot
 			m.mu.Lock()
 			m.status.ApplyingRevision = snapshot.Revision
+			m.status.CleanupState = "pending"
 			m.mu.Unlock()
 			applyCtx, cancel := context.WithTimeout(ctx, 20*time.Second)
-			err = m.applySnapshot(applyCtx, snapshot)
+			err = m.applySnapshot(applyCtx, snapshot, true)
 			cancel()
 			if err != nil {
 				message = "user configuration application failed"
@@ -147,10 +149,6 @@ func (m *UserManager) step(ctx context.Context) bool {
 			} else {
 				m.applied = snapshot
 				m.emergencyPending = false
-				connection, _ := DescribeConnection(snapshot.Connection)
-				m.mu.Lock()
-				m.connection = connection
-				m.mu.Unlock()
 				m.recorded = false
 			}
 		}
@@ -174,7 +172,7 @@ func (m *UserManager) step(ctx context.Context) bool {
 	if due || m.emergencyPending {
 		m.cleanup = emergency
 		applyCtx, cancel := context.WithTimeout(ctx, 20*time.Second)
-		err := m.applySnapshot(applyCtx, emergency)
+		err := m.applySnapshot(applyCtx, emergency, false)
 		cancel()
 		m.emergencyPending = err != nil
 		if err != nil {
@@ -193,7 +191,7 @@ func (m *UserManager) step(ctx context.Context) bool {
 		if err != nil {
 			cleanup = "retrying"
 			if message == "" {
-				message = "revoked session cleanup pending"
+				message = "session cleanup pending"
 			}
 		}
 		if m.cleanup.Revision != m.applied.Revision {
@@ -219,7 +217,7 @@ func (m *UserManager) recordApplied(ctx context.Context) bool {
 	return true
 }
 
-func (m *UserManager) applySnapshot(ctx context.Context, snapshot UserSnapshot) error {
+func (m *UserManager) applySnapshot(ctx context.Context, snapshot UserSnapshot, advanceRevision bool) error {
 	if !snapshot.Managed {
 		return m.runtime.ApplyUsers(ctx, snapshot.Active())
 	}
@@ -233,5 +231,29 @@ func (m *UserManager) applySnapshot(ctx context.Context, snapshot UserSnapshot) 
 		v.Users = snapshot.Active()
 		settings = &v
 	}
-	return runtime.ApplyState(ctx, settings)
+	// A controller call can change the socket before its result arrives. Do
+	// not advertise the previous transport during an unverified transition.
+	m.mu.Lock()
+	m.verified = nil
+	m.verifiedVersion++
+	m.mu.Unlock()
+	err := runtime.ApplyState(ctx, settings)
+	verified := snapshot.Connection
+	if err != nil {
+		// A failed candidate may still leave a verified previous connection.
+		reporter, ok := runtime.(interface{ VerifiedConnection() *VLESS })
+		verified = nil
+		if ok {
+			verified = reporter.VerifiedConnection()
+		}
+	}
+	m.mu.Lock()
+	m.verified = verified
+	m.verifiedVersion++
+	// Emergency expiry changes local service without acknowledging SQL intent.
+	if err == nil && advanceRevision {
+		m.status.AppliedRevision = snapshot.Revision
+	}
+	m.mu.Unlock()
+	return err
 }

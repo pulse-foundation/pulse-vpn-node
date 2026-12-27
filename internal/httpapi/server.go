@@ -22,12 +22,14 @@ type Status struct {
 }
 
 type Capabilities struct {
-	TelemetryPushVersion int  `json:"telemetryPushVersion"`
-	AccessExpiry         bool `json:"accessExpiry"`
-	AccessRecovery       bool `json:"accessRecovery"`
-	ConnectionCreate     bool `json:"connectionCreate"`
-	UserDelete           bool `json:"userDelete"`
-	UserRotate           bool `json:"userRotate"`
+	ConnectionTransports       []string `json:"connectionTransports,omitempty"`
+	ConnectionTransportVersion int      `json:"connectionTransportVersion,omitempty"`
+	TelemetryPushVersion       int      `json:"telemetryPushVersion"`
+	AccessExpiry               bool     `json:"accessExpiry"`
+	AccessRecovery             bool     `json:"accessRecovery"`
+	ConnectionCreate           bool     `json:"connectionCreate"`
+	UserDelete                 bool     `json:"userDelete"`
+	UserRotate                 bool     `json:"userRotate"`
 }
 
 type CoreStatus struct {
@@ -79,7 +81,15 @@ func NewWithServices(token string, vpnConfigured bool, check func(context.Contex
 			code = http.StatusServiceUnavailable
 		}
 		if managed {
-			status.Capabilities = Capabilities{AccessRecovery: services.Users.AccessPolicySupported(), AccessExpiry: services.Users.AccessPolicySupported(), ConnectionCreate: true, UserDelete: true, UserRotate: true}
+			status.Capabilities = Capabilities{
+				ConnectionTransportVersion: node.ConnectionTransportVersion,
+				ConnectionTransports:       node.SupportedTransports(),
+				AccessRecovery:             services.Users.AccessPolicySupported(),
+				AccessExpiry:               services.Users.AccessPolicySupported(),
+				ConnectionCreate:           true,
+				UserDelete:                 true,
+				UserRotate:                 true,
+			}
 		}
 
 		if services.TelemetryDelivery != nil {

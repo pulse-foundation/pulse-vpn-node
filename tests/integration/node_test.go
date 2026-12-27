@@ -32,6 +32,10 @@ func TestNode(t *testing.T) {
 				l.expiry(t)
 			case "ManagedRecovery":
 				l.managedRecovery(t)
+			case "Transport":
+				l.transport(t)
+			case "XHTTPCreate":
+				l.createXHTTP(t)
 			case "ManagedLifecycle":
 				l.managedLifecycle(t)
 			case "Reality":
@@ -111,6 +115,32 @@ func (l *lab) managed(t *testing.T, kind string) {
 	l.restart(t)
 	l.probe(t, probe+"-persist")
 	t.Log("unchanged core across live operations and persistent state after restart verified")
+}
+
+func (l *lab) transport(t *testing.T) {
+	l.up(t, "node", "client", "second", "bad-uuid")
+	identity := l.coreIdentity(t)
+	l.managedProbe(t, "transport-configure", true)
+	l.compose(t, "up", "-d", "--no-deps", "--no-build", "--pull", "missing", "--wait", "xhttp", "xhttp-second", "xhttp-rotated")
+	l.compose(t, "run", "--rm", "--no-deps", "-T", "--user", "0:0", "--cap-add", "CHOWN", "--entrypoint", "/bin/chown", "probe", "10001:10001", "/traffic-baseline")
+	l.live(t, "transport-live")
+	need(t, l.coreIdentity(t) == identity, "transport changes restarted the core")
+	l.restart(t)
+	l.managedProbe(t, "transport-persist", false)
+}
+
+func (l *lab) createXHTTP(t *testing.T) {
+	l.up(t, "target", "database")
+	l.compose(t, "run", "--rm", "--no-deps", "generate", "managed-idle")
+	l.compose(t, "run", "--rm", "--no-deps", "migrate")
+	l.compose(t, "up", "-d", "--no-deps", "--no-build", "--pull", "never", "--wait", "node")
+	identity := l.coreIdentity(t)
+	l.managedProbe(t, "transport-create", true)
+	need(t, l.coreIdentity(t) == identity, "XHTTP creation restarted core")
+	l.compose(t, "up", "-d", "--no-deps", "--no-build", "--pull", "missing", "--wait", "client", "xhttp")
+	l.managedProbe(t, "transport-probe", false)
+	l.restart(t)
+	l.managedProbe(t, "transport-probe", false)
 }
 
 func (l *lab) managedLifecycle(t *testing.T) {

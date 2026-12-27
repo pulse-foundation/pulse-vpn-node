@@ -63,14 +63,17 @@ func managedCreationResult(recovered bool) error {
 	if status.Status != "ready" || status.VPNConfigured != recovered {
 		return errors.New("management status disagrees with verified listener")
 	}
-	var view connectionView
-	if err = userAPI("GET", "connection", nil, 200, &view); err != nil {
+	current, err := connectionState()
+	if err != nil {
 		return err
 	}
-	if (view.Connection != nil) != recovered {
+	if current.DesiredConnection == nil || current.DesiredConnection.ListenPort != 8443 || current.Revision != saved.Revision || (current.AppliedRevision == current.Revision) != recovered {
+		return errors.New("desired connection or application revision lost")
+	}
+	if (current.Connection != nil) != recovered {
 		return errors.New("failed/unverified connection exposed")
 	}
-	if recovered && view.Connection.ListenPort != 8443 {
+	if recovered && current.Connection.ListenPort != 8443 {
 		return errors.New("recovery changed listener")
 	}
 	s, err := userSnapshot()

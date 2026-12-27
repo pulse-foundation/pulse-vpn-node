@@ -32,11 +32,19 @@ type Process struct {
 	binary            string
 	controllerAddress string
 	stateMu           sync.RWMutex
-	uncertain         bool
+	uncertain         bool // The full configuration, including users, needs verification.
 	startupVLESS      *node.VLESS
-	operations        chan struct{} // A single writer, with context-aware acquisition.
-	lifetime          context.Context
-	cancel            context.CancelFunc
+	// The operation gate owns these fields. A new activation never reuses a
+	// listener name while an old HTTP/2 parent can still submit streams.
+	activationUncertain bool // A replacement may have changed the serving listener.
+	listenerName        string
+	epoch               uint64
+	// A confirmed withdrawal retires all earlier listener names, even if
+	// the next bind fails. Keep this boundary for late-visible trackers.
+	retiredThrough uint64
+	operations     chan struct{} // A single writer, with context-aware acquisition.
+	lifetime       context.Context
+	cancel         context.CancelFunc
 }
 
 // Start uses ctx only for startup validation. The caller owns Stop for the child lifetime.
@@ -52,15 +60,9 @@ func Start(ctx context.Context, o Options) (*Process, error) {
 		if err := o.VLESS.Validate(); err != nil {
 			return nil, err
 		}
-		if o.VLESS.Port == n {
-			return nil, errors.New("VLESS port conflicts with core controller")
+		if err := preflight(o.VLESS, n, false); err != nil {
+			return nil, err
 		}
-		// Fail before spawning if occupied; readiness and end-to-end tests check the actual listener.
-		l, err := net.Listen("tcp", o.VLESS.Address())
-		if err != nil {
-			return nil, errors.New("VLESS listen address is unavailable")
-		}
-		_ = l.Close()
 	}
 	if err := os.MkdirAll(o.Directory, 0700); err != nil {
 		return nil, errors.New("cannot create runtime directory")
@@ -80,7 +82,11 @@ func Start(ctx context.Context, o Options) (*Process, error) {
 		return nil, errors.New("cannot create controller secret")
 	}
 	secret := hex.EncodeToString(entropy[:])
-	data, err := render(o.ControllerAddress, secret, o.VLESS)
+	var name string
+	if o.VLESS != nil {
+		name = listenerPrefix + "1"
+	}
+	data, err := render(o.ControllerAddress, secret, o.VLESS, name)
 	if err != nil {
 		return nil, errors.New("cannot render core configuration")
 	}
@@ -112,7 +118,7 @@ func Start(ctx context.Context, o Options) (*Process, error) {
 		cmd: cmd, done: make(chan struct{}), configPath: path,
 		controller: NewController("http://"+o.ControllerAddress, secret),
 		binary:     o.Binary, controllerAddress: o.ControllerAddress,
-		startupVLESS: o.VLESS, operations: make(chan struct{}, 1),
+		startupVLESS: o.VLESS, listenerName: name, epoch: 1, operations: make(chan struct{}, 1),
 		lifetime: lifetime, cancel: lifetimeCancel,
 	}
 	p.operations <- struct{}{}

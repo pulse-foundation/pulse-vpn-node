@@ -2,35 +2,54 @@ package mihomo
 
 import (
 	"encoding/json"
+	"errors"
 
 	"github.com/pulse-foundation/pulse-vpn-node/internal/node"
 )
 
+const listenerPrefix = "pulse-vless-"
+
+func listenerConfig(name, listen string, port int, reality node.Reality, users []map[string]string) map[string]any {
+	return map[string]any{
+		"name": name, "type": "vless", "listen": listen, "port": port, "users": users,
+		"reality-config": map[string]any{
+			"dest": reality.Destination, "private-key": reality.PrivateKey,
+			// Only the configured internal REALITY target dial bypasses the allowlist.
+			"proxy": "DIRECT", "short-id": reality.ShortIDs, "server-names": reality.ServerNames,
+		},
+	}
+}
+
 // render is deterministic and has no I/O. JSON is accepted by Mihomo's YAML reader.
-func render(address, secret string, vpn *node.VLESS) ([]byte, error) {
+func render(address, secret string, vpn *node.VLESS, name string) ([]byte, error) {
 	listeners := []any{}
 	rules := []string{}
 	if vpn != nil {
 		if err := vpn.Validate(); err != nil {
 			return nil, err
 		}
+		transport := vpn.EffectiveTransport()
 		users := make([]map[string]string, 0, len(vpn.Users))
-		// UDP and mux parents can survive closing their outbound trackers.
-		// Re-authorize any new outbound flow against the current user snapshot.
+		// Pooled parents can outlive a listener. Accept flows only from the
+		// current activation, including after switching back to the same transport.
 		for _, u := range vpn.Users {
-			rules = append(rules, "IN-USER,"+u.Name+",DIRECT")
-			users = append(users, map[string]string{"username": u.Name, "uuid": u.UUID, "flow": node.VisionFlow})
+			rules = append(rules, "AND,((IN-NAME,"+name+"),(IN-USER,"+u.Name+")),DIRECT")
+			user := map[string]string{"username": u.Name, "uuid": u.UUID}
+			if transport.Type == node.TransportRAW {
+				user["flow"] = transport.Flow
+			}
+			users = append(users, user)
 		}
-		listeners = append(listeners, map[string]any{
-			"name": "pulse-vless", "type": "vless", "listen": vpn.Listen,
-			"port": vpn.Port, "users": users,
-			"reality-config": map[string]any{
-				"dest": vpn.Reality.Destination, "private-key": vpn.Reality.PrivateKey,
-				// Only the configured internal REALITY target dial bypasses the allowlist.
-				"proxy":    "DIRECT",
-				"short-id": vpn.Reality.ShortIDs, "server-names": vpn.Reality.ServerNames,
-			},
-		})
+		config := listenerConfig(name, vpn.Listen, vpn.Port, vpn.Reality, users)
+		switch transport.Type {
+		case node.TransportRAW:
+		// Vision is configured per user.
+		case node.TransportXHTTP:
+			config["xhttp-config"] = map[string]string{"mode": transport.Mode, "path": transport.Path}
+		default:
+			return nil, errors.New("unsupported VLESS transport")
+		}
+		listeners = append(listeners, config)
 	}
 	rules = append(rules, "MATCH,REJECT")
 	return json.Marshal(map[string]any{

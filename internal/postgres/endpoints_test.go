@@ -119,6 +119,21 @@ func TestXHTTPDurableIntentAndRecovery(t *testing.T) {
 			t.Fatal("toggle changed XHTTP material")
 		}
 		snapshot = next
+		if !enabled {
+			for _, port := range []int{8444, 9444} {
+				again := xhttpRequest(snapshot.Revision, "rapid-enable", true)
+				again.ListenPort = port
+				if port == 9444 {
+					again.Transport.Path = "/next/"
+				}
+				if _, err := s.ChangeXHTTP(ctx, again); !errors.Is(err, node.ErrConflict) {
+					t.Fatal("superseded pending disable")
+				}
+			}
+			if err := s.RecordApply(ctx, snapshot.Revision, ""); err != nil {
+				t.Fatal(err)
+			}
+		}
 		backup, err := s.ExportBackup(ctx)
 		if err != nil {
 			t.Fatal(err)

@@ -140,7 +140,7 @@ func TestEndpointsAPI(t *testing.T) {
 	}
 	response := request("GET", "connection/endpoints", "", "")
 	var view node.EndpointsView
-	if response.Code != 200 || json.Unmarshal(response.Body.Bytes(), &view) != nil || view.Revision != 3 || view.AppliedRevision != 0 || len(view.Endpoints) != 2 || view.Endpoints[1].Transport.Flow != "" || view.Endpoints[0].Transport.Flow != node.VisionFlow {
+	if response.Code != 200 || json.Unmarshal(response.Body.Bytes(), &view) != nil || view.VerifiedEndpoints == nil || len(*view.VerifiedEndpoints) != 0 || view.Revision != 3 || view.AppliedRevision != 0 || len(view.Endpoints) != 2 || view.Endpoints[1].Transport.Flow != "" || view.Endpoints[0].Transport.Flow != node.VisionFlow {
 		t.Fatal("invalid public endpoint set")
 	}
 	for _, secret := range []string{"privateKey", "destination", "uuid", settings.Reality.PrivateKey, settings.XHTTP.Reality.PrivateKey} {
@@ -149,12 +149,13 @@ func TestEndpointsAPI(t *testing.T) {
 		}
 	}
 	body := `{"expectedRevision":3,"enabled":false,"listenPort":8444,"transport":{"type":"xhttp","mode":"auto","path":"/test/"}}`
+	enabled := strings.Replace(body, "false", "true", 1)
 	for _, tc := range []struct {
 		body, key string
 		code      int
 	}{
 		{body, "disable", 202}, {body, "", 400}, {strings.Replace(body, "false", "null", 1), "missing", 400},
-		{strings.Replace(body, "8444", "8080", 1), "reserved", 400}, {strings.Replace(body, "8444", "19090", 1), "reserved", 400},
+		{strings.Replace(enabled, "8444", "8080", 1), "reserved", 400}, {strings.Replace(enabled, "8444", "19090", 1), "reserved", 400},
 		{strings.Replace(body, "8444", "8443", 1), "overlap", 400}, {strings.Replace(body, "/test/", "/../", 1), "path", 400},
 		{strings.Replace(body, "auto", "stream-up", 1), "mode", 400}, {strings.Replace(body, `"mode"`, `"flow":"vision","mode"`, 1), "flow", 400},
 		{strings.Replace(body, `"mode"`, `"host":"test","mode"`, 1), "host", 400}, {body + "{}", "trailing", 400},
@@ -182,6 +183,24 @@ func (s *endpointStore) ChangeXHTTP(_ context.Context, c node.XHTTPChange) (node
 		return node.Operation{}, err
 	}
 	return node.Operation{Revision: 4, State: "queued"}, nil
+}
+
+func TestDisableSavedReservedPort(t *testing.T) {
+	for _, port := range []int{8080, 19090} {
+		c := node.XHTTPChange{Enabled: true, ListenPort: port, Transport: node.XHTTPTransport{Type: "xhttp", Mode: "auto", Path: "/test/"}}
+		v, err := c.Settings(connectionSettings())
+		if err != nil {
+			t.Fatal(err)
+		}
+		manager := node.NewUserManager(&endpointStore{snapshot: node.UserSnapshot{Connection: v, Revision: 3, Managed: true}}, &managedAPIRuntime{}, 8080)
+		if _, err = manager.ChangeXHTTP(context.Background(), c); err != node.ErrInvalid {
+			t.Fatal("allowed reserved port")
+		}
+		c.Enabled = false
+		if _, err = manager.ChangeXHTTP(context.Background(), c); err != nil {
+			t.Fatal("reserved port prevented withdrawal")
+		}
+	}
 }
 
 func TestManagedIdleConnectionAPI(t *testing.T) {

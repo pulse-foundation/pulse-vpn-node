@@ -3,6 +3,8 @@
 package integration_test
 
 import (
+	"fmt"
+	"net"
 	"strings"
 	"testing"
 	"time"
@@ -115,17 +117,34 @@ func (l *lab) managed(t *testing.T, kind string) {
 	t.Log("unchanged core across live operations and persistent state after restart verified")
 }
 
-func (l *lab) verifyXHTTPWithdrawal(t *testing.T) {
+func (l *lab) pooledSockets(t *testing.T, disabled bool) map[string]string {
 	t.Helper()
-	// The old parent can remain ESTABLISHED. Verify the listening socket
-	// is gone and the client cannot exchange data through the pooled parent.
 	data := l.compose(t, "exec", "-T", "node", "cat", "/proc/net/tcp", "/proc/net/tcp6")
+	sockets := map[string]string{}
 	for _, line := range strings.Split(data, "\n") {
 		fields := strings.Fields(line)
-		if len(fields) > 3 && strings.HasSuffix(fields[1], ":20FC") && fields[3] == "0A" {
+		if len(fields) < 10 || !strings.HasSuffix(fields[1], ":20FC") {
+			continue
+		}
+		if disabled && fields[3] == "0A" {
 			t.Fatal("XHTTP listener remained after withdrawal")
 		}
+		if fields[3] == "01" {
+			peer := strings.Split(fields[2], ":")[0]
+			need(t, len(peer) >= 8, "invalid XHTTP peer address")
+			sockets[peer[len(peer)-8:]] = fields[9]
+		}
 	}
+	result := map[string]string{}
+	for _, name := range []string{"xhttp", "xhttp-rotated"} {
+		id := l.compose(t, "ps", "-q", name)
+		ip := net.ParseIP(l.inspect(t, id).NetworkSettings.Networks[l.project+"_default"].IPAddress).To4()
+		need(t, ip != nil, "missing XHTTP peer address")
+		key := fmt.Sprintf("%02X%02X%02X%02X", ip[3], ip[2], ip[1], ip[0])
+		need(t, sockets[key] != "", "no established XHTTP parent for "+name)
+		result[name] = sockets[key]
+	}
+	return result
 }
 
 func (l *lab) endpoints(t *testing.T) {
@@ -136,8 +155,12 @@ func (l *lab) endpoints(t *testing.T) {
 	l.compose(t, "run", "--rm", "--no-deps", "-T", "--user", "0:0", "--cap-add", "CHOWN", "--entrypoint", "/bin/chown", "probe", "10001:10001", "/traffic-baseline")
 	l.live(t, "endpoints-live")
 	need(t, l.coreIdentity(t) == identity, "endpoint changes restarted the core")
-	l.restart(t)
+	l.occupyPort(t, "8444")
+	identity = l.coreIdentity(t)
+	l.managedProbe(t, "endpoints-partial", false)
+	l.compose(t, "exec", "-T", "node", "killall", "nc")
 	l.managedProbe(t, "endpoints-persist", false)
+	need(t, l.coreIdentity(t) == identity, "partial recovery restarted core")
 }
 
 func (l *lab) managedLifecycle(t *testing.T) {

@@ -306,7 +306,7 @@ func liveEndpoints() error {
 	return nil
 }
 
-func persistedEndpoints() error {
+func checkEndpointTotals() error {
 	var baseline trafficSnapshot
 	data, err := os.ReadFile("/traffic-baseline/endpoints.json")
 	if err != nil || json.Unmarshal(data, &baseline) != nil {
@@ -315,6 +315,55 @@ func persistedEndpoints() error {
 	after, err := stableTraffic()
 	if err != nil || !sameTraffic(baseline, after) || baseline.AccountingEpoch != after.AccountingEpoch {
 		return errors.New("restart changed endpoint totals")
+	}
+	return nil
+}
+
+func partialEndpoints() error {
+	deadline := time.Now().Add(25 * time.Second)
+	for time.Now().Before(deadline) {
+		view, err := endpointView()
+		if err != nil {
+			return err
+		}
+		if view.AppliedRevision == view.Revision || len(view.Endpoints) != 2 || !view.Endpoints[1].Enabled {
+			return errors.New("occupied XHTTP falsely applied")
+		}
+		if view.VerifiedEndpoints != nil && len(*view.VerifiedEndpoints) > 0 {
+			verified := *view.VerifiedEndpoints
+			if !reflect.DeepEqual(verified[0], view.Endpoints[0]) || len(verified) > 1 && verified[1].Enabled {
+				return errors.New("incorrect partial recovery")
+			}
+			var legacy connectionView
+			if err = userAPI("GET", "connection", nil, 200, &legacy); err != nil || !reflect.DeepEqual(legacy.Connection, &verified[0].Connection) {
+				return errors.New("verified RAW hidden after partial recovery")
+			}
+			if err = checkEndpointTotals(); err != nil {
+				return err
+			}
+			if err = probe(); err != nil {
+				return err
+			}
+			fmt.Println("PASS: occupied XHTTP on restart leaves verified RAW and management available")
+			return nil
+		}
+		time.Sleep(100 * time.Millisecond)
+	}
+	return errors.New("RAW was not recovered")
+}
+
+func persistedEndpoints() error {
+	view, err := endpointView()
+	if err != nil {
+		return err
+	}
+	deadline := time.Now().Add(25 * time.Second)
+	for view.AppliedRevision != view.Revision && time.Now().Before(deadline) {
+		time.Sleep(100 * time.Millisecond)
+		view, err = endpointView()
+		if err != nil {
+			return err
+		}
 	}
 	if err := checkEndpoints(); err != nil {
 		return err
@@ -333,7 +382,7 @@ func persistedEndpoints() error {
 			return err
 		}
 	}
-	view, err := endpointView()
+	view, err = endpointView()
 	if err != nil {
 		return err
 	}

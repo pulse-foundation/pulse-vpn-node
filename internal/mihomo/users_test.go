@@ -375,6 +375,24 @@ func TestApplyUsersRejectsInvalidUsersBeforeReload(t *testing.T) {
 	}
 }
 
+func TestActivationNameChangesWithTransport(t *testing.T) {
+	p := &Process{xhttpName: xhttpPrefix + "1", xhttpEpoch: 1}
+	before := &node.VLESS{XHTTP: &node.XHTTP{Enabled: true, ListenPort: 8444, Transport: node.XHTTPTransport{Type: "xhttp", Mode: "auto", Path: "/test/"}}}
+	after := copyVLESS(before)
+	if p.activationName(after, before) != p.xhttpName {
+		t.Fatal("rotated listener for unchanged settings")
+	}
+	after.XHTTP.Transport.Path = "/next/"
+	if p.activationName(after, before) == p.xhttpName {
+		t.Fatal("kept stale pool across path change")
+	}
+	after = copyVLESS(before)
+	after.XHTTP.ListenPort = 9444
+	if p.activationName(after, before) == p.xhttpName {
+		t.Fatal("kept stale pool across port change")
+	}
+}
+
 func TestXHTTPPartialReloadRecoversRAWWithCurrentUsers(t *testing.T) {
 	var calls atomic.Int32
 	p, vpn, _ := liveProcess(t, func(w http.ResponseWriter, r *http.Request) {
@@ -402,6 +420,9 @@ func TestXHTTPPartialReloadRecoversRAWWithCurrentUsers(t *testing.T) {
 	}
 	if calls.Load() != 2 {
 		t.Fatal("missing bounded recovery")
+	}
+	if verified := p.VerifiedConnection(); verified == nil || verified.XHTTP == nil || verified.XHTTP.Enabled || len(verified.Users) != 0 {
+		t.Fatal("missing verified RAW topology after partial recovery")
 	}
 	if _, err = p.Ready(context.Background()); err != nil {
 		t.Fatal("RAW recovery failed")

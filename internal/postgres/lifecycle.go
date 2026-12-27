@@ -109,7 +109,8 @@ func (s *Store) changeConnection(ctx context.Context, key string, expected int64
 	}
 	var settings []byte
 	var managed, pending bool
-	if err = tx.QueryRow(ctx, "SELECT connection_initialized,connection_endpoints,recovery_pending FROM node_user_state WHERE singleton").Scan(&managed, &settings, &pending); err != nil || !managed {
+	var applied int64
+	if err = tx.QueryRow(ctx, "SELECT connection_initialized,connection_endpoints,recovery_pending,applied_revision FROM node_user_state WHERE singleton").Scan(&managed, &settings, &pending, &applied); err != nil || !managed {
 		return node.Operation{}, node.ErrUnavailable
 	}
 	if pending {
@@ -122,6 +123,11 @@ func (s *Store) changeConnection(ctx context.Context, key string, expected int64
 	v, err := change(current)
 	if err != nil {
 		return node.Operation{}, err
+	}
+	// The writer may coalesce queued changes. Never supersede a pending
+	// withdrawal with another activation before the old pool is denied.
+	if current != nil && current.XHTTP != nil && !current.XHTTP.Enabled && v.XHTTP.Enabled && applied != revision {
+		return node.Operation{}, node.ErrConflict
 	}
 	settings, err = encodeEndpoints(v)
 	if err != nil {

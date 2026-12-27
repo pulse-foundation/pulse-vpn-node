@@ -75,6 +75,21 @@ func (p *Process) ReservedPorts() []int {
 	return []int{n}
 }
 
+// VerifiedConnection reports local topology even when the complete desired
+// revision failed and recovery restored only RAW.
+func (p *Process) VerifiedConnection() *node.VLESS {
+	p.stateMu.RLock()
+	defer p.stateMu.RUnlock()
+	if p.uncertain {
+		return nil
+	}
+	v := copyVLESS(p.startupVLESS)
+	if v != nil {
+		v.Users = nil
+	}
+	return v
+}
+
 // ApplyState is the single mutation path for both the listener and all users.
 // Candidate verification uses candidate settings, never the previous listener.
 func (p *Process) ApplyState(ctx context.Context, candidate *node.VLESS) error {
@@ -120,6 +135,17 @@ func (p *Process) ApplyState(ctx context.Context, candidate *node.VLESS) error {
 	return err
 }
 
+func (p *Process) activationName(candidate, previous *node.VLESS) string {
+	if candidate == nil || candidate.XHTTP == nil || !candidate.XHTTP.Enabled {
+		return ""
+	}
+	if p.xhttpName != "" && previous != nil && previous.XHTTP != nil && previous.XHTTP.Enabled && previous.XHTTP.ListenPort == candidate.XHTTP.ListenPort && previous.XHTTP.Transport == candidate.XHTTP.Transport {
+		return p.xhttpName
+	}
+	p.xhttpEpoch++
+	return xhttpPrefix + strconv.FormatUint(p.xhttpEpoch, 10)
+}
+
 func (p *Process) reload(ctx context.Context, candidate, previous *node.VLESS, uncertain bool) error {
 	owned := map[int]bool{}
 	for _, l := range activeListeners(previous) {
@@ -135,14 +161,7 @@ func (p *Process) reload(ctx context.Context, candidate, previous *node.VLESS, u
 	if err := preflight(candidate, p.ReservedPorts()[0], owned); err != nil {
 		return err
 	}
-	var xhttpName string
-	if candidate != nil && candidate.XHTTP != nil && candidate.XHTTP.Enabled {
-		xhttpName = p.xhttpName
-		if xhttpName == "" {
-			p.xhttpEpoch++
-			xhttpName = xhttpPrefix + strconv.FormatUint(p.xhttpEpoch, 10)
-		}
-	}
+	xhttpName := p.activationName(candidate, previous)
 	data, err := render(p.controllerAddress, p.controller.secret, candidate, xhttpName)
 	if err != nil {
 		return errors.New("invalid live user configuration")

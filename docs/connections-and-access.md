@@ -15,7 +15,7 @@ The [OpenAPI contract](../api/openapi.yaml) defines the managed endpoint resourc
 
 `GET /api/v1/connection/endpoints` returns the desired set and the shared user/connection revision.
 The applied revision refers to verified local application by this process. It starts at zero on
-restart. An idle response looks like this:
+restart. Pending and failed revisions include `verifiedEndpoints` with the last locally verified set. Only enabled entries are active. An idle response looks like this:
 
 ```json
 {"schemaVersion":1,"revision":1,"appliedRevision":1,"endpoints":[]}
@@ -56,7 +56,7 @@ address, destination and server names. The path consists of slash-delimited lett
 hyphens or underscores with leading and trailing slashes, at most 128 characters. Port conflicts
 with RAW, management or controller and unknown settings return 400. A stale revision, a reused
 key with a changed request, missing RAW, disabling an absent endpoint or changing an enabled
-endpoint's port/path returns 409. Disable first, then change the settings or enable again. Keep the
+endpoint's port/path returns 409. Disable with the saved settings and wait for application before changing settings or enabling again. A port now reserved for management can still be withdrawn. Keep the
 same key and request for a retry. The response is the original operation, even after later edits.
 
 A 202 response acknowledges durable intent. Poll its `Location` and compare the endpoint set and

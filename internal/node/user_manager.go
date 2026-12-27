@@ -30,7 +30,7 @@ type UserManager struct {
 	status             UserRuntimeStatus
 	applied            UserSnapshot // writer-owned; never exposed to HTTP callers
 	cleanup            UserSnapshot // latest attempted intent, including an uncertain reload
-	connection         *Connection  // protected by mu, verified applied public state
+	verified           *VLESS       // immutable verified topology, protected by mu
 	recorded           bool
 	now                func() time.Time
 	expiryObservations []AccessExpiryObservation
@@ -44,14 +44,10 @@ func (m *UserManager) Managed() bool { _, ok := m.store.(ManagedStore); return o
 func (m *UserManager) Connection() *Connection {
 	m.mu.RLock()
 	defer m.mu.RUnlock()
-	if m.connection == nil {
-		return nil
-	}
-	c := *m.connection
-	c.Reality.ServerNames = append([]string(nil), c.Reality.ServerNames...)
-	c.Reality.ShortIDs = append([]string(nil), c.Reality.ShortIDs...)
-	return &c
+	public, _ := DescribeConnection(m.verified)
+	return public
 }
+
 func (m *UserManager) CreateConnection(ctx context.Context, c ConnectionChange) (Operation, error) {
 	store, ok := m.store.(ManagedStore)
 	if !ok {
@@ -147,6 +143,12 @@ func (m *UserManager) step(ctx context.Context) bool {
 			err = m.applySnapshot(applyCtx, snapshot)
 			cancel()
 			if err != nil {
+				if runtime, ok := m.runtime.(interface{ VerifiedConnection() *VLESS }); ok {
+					verified := runtime.VerifiedConnection()
+					m.mu.Lock()
+					m.verified = verified
+					m.mu.Unlock()
+				}
 				message = "user configuration application failed"
 				saveCtx, cancel := context.WithTimeout(ctx, 2*time.Second)
 				_ = m.store.RecordApply(saveCtx, snapshot.Revision, message)
@@ -154,9 +156,9 @@ func (m *UserManager) step(ctx context.Context) bool {
 			} else {
 				m.applied = snapshot
 				m.emergencyPending = false
-				connection, _ := DescribeConnection(snapshot.Connection)
 				m.mu.Lock()
-				m.connection = connection
+				m.verified = snapshot.Connection
+				m.status.AppliedRevision = snapshot.Revision
 				m.mu.Unlock()
 				m.recorded = false
 			}

@@ -88,7 +88,7 @@ func (c XHTTPChange) Settings(current *VLESS) (*VLESS, error) {
 	if v.Validate() != nil {
 		return nil, ErrInvalid
 	}
-	if current.XHTTP != nil && current.XHTTP.Enabled && (c.ListenPort != current.XHTTP.ListenPort || c.Transport != current.XHTTP.Transport) {
+	if current.XHTTP != nil && (!c.Enabled || current.XHTTP.Enabled) && (c.ListenPort != current.XHTTP.ListenPort || c.Transport != current.XHTTP.Transport) {
 		return nil, ErrConflict
 	}
 	return &v, nil
@@ -101,41 +101,60 @@ type Endpoint struct {
 }
 
 type EndpointsView struct {
-	SchemaVersion   int        `json:"schemaVersion"`
-	Revision        int64      `json:"revision"`
-	AppliedRevision int64      `json:"appliedRevision"`
-	Endpoints       []Endpoint `json:"endpoints"`
+	SchemaVersion     int         `json:"schemaVersion"`
+	Revision          int64       `json:"revision"`
+	AppliedRevision   int64       `json:"appliedRevision"`
+	Endpoints         []Endpoint  `json:"endpoints"`
+	VerifiedEndpoints *[]Endpoint `json:"verifiedEndpoints,omitempty"`
 }
 
 func (m *UserManager) Endpoints(ctx context.Context) (EndpointsView, error) {
 	if !m.Managed() {
 		return EndpointsView{}, ErrUnavailable
 	}
-	applied := m.Status().AppliedRevision
+	m.mu.RLock()
+	applied := m.status.AppliedRevision
+	verified := m.verified
+	m.mu.RUnlock()
 	snapshot, err := m.store.Snapshot(ctx)
 	if err != nil {
 		return EndpointsView{}, err
 	}
-	view := EndpointsView{SchemaVersion: EndpointsVersion, Revision: snapshot.Revision, AppliedRevision: applied, Endpoints: []Endpoint{}}
-	v := snapshot.Connection
+	view := EndpointsView{SchemaVersion: EndpointsVersion, Revision: snapshot.Revision, AppliedRevision: applied}
+	view.Endpoints, err = describeEndpoints(snapshot.Connection)
+	if err != nil {
+		return EndpointsView{}, err
+	}
+	if applied != snapshot.Revision {
+		current, err := describeEndpoints(verified)
+		if err != nil {
+			return EndpointsView{}, err
+		}
+		view.VerifiedEndpoints = &current
+	}
+	return view, nil
+}
+
+func describeEndpoints(v *VLESS) ([]Endpoint, error) {
+	endpoints := []Endpoint{}
 	if v == nil {
-		return view, nil
+		return endpoints, nil
 	}
 	raw, err := DescribeConnection(v)
 	if err != nil {
-		return EndpointsView{}, ErrUnavailable
+		return nil, ErrUnavailable
 	}
-	view.Endpoints = append(view.Endpoints, Endpoint{ID: RawID, Enabled: true, Connection: *raw})
+	endpoints = append(endpoints, Endpoint{ID: RawID, Enabled: true, Connection: *raw})
 	if x := v.XHTTP; x != nil {
 		listener := x.listener(v.Listen)
 		desc, err := DescribeConnection(&listener)
 		if err != nil {
-			return EndpointsView{}, ErrUnavailable
+			return nil, ErrUnavailable
 		}
 		desc.Transport = ConnectionTransport{Type: XHTTPID, Mode: x.Transport.Mode, Path: x.Transport.Path}
-		view.Endpoints = append(view.Endpoints, Endpoint{ID: XHTTPID, Enabled: x.Enabled, Connection: *desc})
+		endpoints = append(endpoints, Endpoint{ID: XHTTPID, Enabled: x.Enabled, Connection: *desc})
 	}
-	return view, nil
+	return endpoints, nil
 }
 
 func (m *UserManager) ChangeXHTTP(ctx context.Context, c XHTTPChange) (Operation, error) {
@@ -143,8 +162,10 @@ func (m *UserManager) ChangeXHTTP(ctx context.Context, c XHTTPChange) (Operation
 	if !ok {
 		return Operation{}, ErrUnavailable
 	}
-	if err := m.validatePort(c.ListenPort); err != nil {
-		return Operation{}, err
+	if c.Enabled {
+		if err := m.validatePort(c.ListenPort); err != nil {
+			return Operation{}, err
+		}
 	}
 	return store.ChangeXHTTP(ctx, c)
 }

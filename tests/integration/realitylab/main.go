@@ -29,6 +29,8 @@ func main() {
 		err = configureEndpoints()
 	case "endpoints-live":
 		err = liveEndpoints()
+	case "endpoints-partial":
+		err = partialEndpoints()
 	case "endpoints-persist":
 		err = persistedEndpoints()
 	case "generate":

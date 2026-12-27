@@ -142,6 +142,11 @@ paths:
                   schemaVersion: {type: integer, enum: [1]}
                   revision: {type: integer, format: int64, minimum: 1}
                   appliedRevision: {type: integer, format: int64, minimum: 0}
+                  verifiedEndpoints:
+                    description: Last locally verified set during pending or failed application. Only enabled entries are active.
+                    type: array
+                    maxItems: 2
+                    items: {$ref: '#/components/schemas/Endpoint'}
                   endpoints:
                     type: array
                     maxItems: 2

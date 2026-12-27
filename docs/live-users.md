@@ -77,8 +77,9 @@ credentials use baseline 1. It does not change on ordinary updates or same-crede
 keys; display-name changes belong to the caller. Client-profile export is outside this API.
 
 Creation and rotation require `anytlsPassword` for AnyTLS and `hysteria2Password` for enabled HY2.
-Supply both when both protocols are active. A rotation that omits an inactive protocol's password
-retires that password. Disabled users retain their credentials so re-enabling requires no new secret.
+Supply both when both protocols are active. Rotating to a new UUID retires any omitted inactive
+password. With the current UUID, omitted inactive passwords are preserved and supplied passwords
+must match. Disabled users retain their credentials so re-enabling requires no new secret.
 
 Credential generations use separate internal runtime names. Re-enabling a disabled or expired access
 also changes its inbound identity so a pooled parent from a previous activation cannot regain access.

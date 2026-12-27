@@ -52,7 +52,8 @@ and `tls.server_name` to the IP. Keep TLS verification enabled. A leaf fingerpri
 break after restart.
 
 Creation and rotation require `hysteria2Password` while enabled. They may also supply it
-while disabled. Rotation without a password while disabled clears the old verifier.
+while disabled. Rotating to a new UUID without a password while disabled clears the old verifier.
+Retrying with the current UUID preserves the verifier and any supplied password must match.
 Ordinary edits preserve the password. Re-enabling requires a verifier for every current user.
 A disabled, deleted, expired or recovery-held access cannot establish a new session.
 

@@ -176,13 +176,6 @@ func changeUser(ctx context.Context, tx pgx.Tx, c node.UserChange, revision int6
 		if !exists || deleted {
 			return node.ErrNotFound
 		}
-		// A durable retry with the same UUID preserves identity and its generation.
-		if identity == c.UUID {
-			if hash != currentHash || c.AnyTLSPassword != currentPassword {
-				return node.ErrConflict
-			}
-			return nil
-		}
 	default:
 		if exists && !deleted {
 			if c.UUID != "" || c.AnyTLSPassword != "" || hash != "" && currentHash != "" && hash != currentHash {
@@ -195,12 +188,19 @@ func changeUser(ctx context.Context, tx pgx.Tx, c node.UserChange, revision int6
 			return node.ErrInvalid
 		}
 	}
-	var enabled, anytls bool
-	if err = tx.QueryRow(ctx, "SELECT COALESCE((hysteria2->>'enabled')::boolean,false),COALESCE(tcp_connection->>'protocol'='anytls',false) FROM node_user_state WHERE singleton").Scan(&enabled, &anytls); err != nil {
+	var hy2Enabled, anytlsActive bool
+	if err = tx.QueryRow(ctx, "SELECT COALESCE((hysteria2->>'enabled')::boolean,false),COALESCE(tcp_connection->>'protocol'='anytls',false) FROM node_user_state WHERE singleton").Scan(&hy2Enabled, &anytlsActive); err != nil {
 		return node.ErrUnavailable
 	}
-	if enabled && hash == "" || anytls && c.AnyTLSPassword == "" {
+	if hy2Enabled && hash == "" || anytlsActive && c.AnyTLSPassword == "" {
 		return node.ErrInvalid
+	}
+	// A retry with the current UUID preserves the entire credential generation.
+	if c.Kind == "rotate" && identity == c.UUID {
+		if hash != "" && hash != currentHash || c.AnyTLSPassword != "" && c.AnyTLSPassword != currentPassword {
+			return node.ErrConflict
+		}
+		return nil
 	}
 	if c.AnyTLSPassword != "" && currentHash != "" {
 		digest, err := node.PasswordHash(c.AnyTLSPassword)

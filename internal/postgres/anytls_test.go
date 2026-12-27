@@ -108,14 +108,31 @@ func TestAnyTLSIntentAndRecovery(t *testing.T) {
 	if err != nil || !reflect.DeepEqual(v.TCP().VLESS, back.Connection.VLESS) || back.Active()[0].UUID != rotated.UUID {
 		t.Fatal("rollback changed VLESS material or access")
 	}
+	retry := node.UserChange{Kind: "rotate", Key: "retry-vless", Name: "alice", UUID: rotated.UUID, ExpectedRevision: back.Revision}
+	retry.AnyTLSPassword = hySecret(1)
+	if _, err = target.Change(ctx, retry); !errors.Is(err, node.ErrConflict) {
+		t.Fatal("accepted a different inactive AnyTLS password")
+	}
+	retry.AnyTLSPassword = ""
+	op, err = target.Change(ctx, retry)
+	if err != nil || op.Revision != back.Revision+1 {
+		t.Fatal("current UUID rotation without inactive AnyTLS password failed")
+	}
+	if replay, err := target.Change(ctx, retry); err != nil || replay != op {
+		t.Fatal("rotation replay changed the operation")
+	}
+	after, err := target.Snapshot(ctx)
+	if err != nil || after.Revision != op.Revision || after.Users[0].CredentialRevision != back.Users[0].CredentialRevision {
+		t.Fatal("current UUID rotation changed the credential generation")
+	}
 	change.Key = "return"
-	change.ExpectedRevision = back.Revision
+	change.ExpectedRevision = after.Revision
 	if _, err = target.ChangeTCP(ctx, change, allowPort); err != nil {
 		t.Fatal("reactivation with new IP failed")
 	}
 	next, err := target.Snapshot(ctx)
-	if err != nil || next.Connection.AnyTLS.IP != change.IP || next.Connection.AnyTLS.CACertificate != before.Connection.AnyTLS.CACertificate {
-		t.Fatal("wrong IP or replaced anchor")
+	if err != nil || next.Connection.AnyTLS.IP != change.IP || next.Connection.AnyTLS.CACertificate != before.Connection.AnyTLS.CACertificate || next.Active()[0].AnyTLSPassword != hySecret(2) {
+		t.Fatal("reactivation changed the IP, anchor or retained password")
 	}
 	if _, err = target.Change(ctx, node.UserChange{Key: "delete", Kind: "delete", Name: "alice", ExpectedRevision: next.Revision}); err != nil {
 		t.Fatal("deletion failed")
@@ -147,8 +164,26 @@ func TestAnyTLSFirstConnectionAndIndependentCredentials(t *testing.T) {
 	if _, err := s.ChangeHysteria2(ctx, node.Hysteria2Change{Key: "hy", ExpectedRevision: 3, Enabled: true, IP: change.IP}); err != nil {
 		t.Fatal("HY2 enable failed")
 	}
-	raw := connectionRequest(4, "vless")
-	request := node.TCPChange{Protocol: "vless", Key: "first", ExpectedRevision: 4, ListenPort: 8443, Transport: &raw.Transport}
+	retry := node.UserChange{Kind: "rotate", Key: "retry", ExpectedRevision: 4, UUID: testUUID, Name: "alice"}
+	retry.Hysteria2Password = user.Hysteria2Password
+	if _, err := s.Change(ctx, retry); !errors.Is(err, node.ErrInvalid) {
+		t.Fatal("accepted missing active AnyTLS password")
+	}
+	retry.AnyTLSPassword = user.AnyTLSPassword
+	retry.Hysteria2Password = ""
+	if _, err := s.Change(ctx, retry); !errors.Is(err, node.ErrInvalid) {
+		t.Fatal("accepted missing active HY2 password")
+	}
+	retry.Hysteria2Password = hySecret(3)
+	if _, err := s.Change(ctx, retry); !errors.Is(err, node.ErrConflict) {
+		t.Fatal("accepted a different active HY2 password")
+	}
+	retry.Hysteria2Password = user.Hysteria2Password
+	if _, err := s.Change(ctx, retry); err != nil {
+		t.Fatal("rejected matching active credentials")
+	}
+	raw := connectionRequest(5, "vless")
+	request := node.TCPChange{Protocol: "vless", Key: "first", ExpectedRevision: 5, ListenPort: 8443, Transport: &raw.Transport}
 	if _, err := s.ChangeTCP(ctx, request, allowPort); !errors.Is(err, node.ErrInvalid) {
 		t.Fatal("missing REALITY accepted")
 	}
@@ -159,6 +194,24 @@ func TestAnyTLSFirstConnectionAndIndependentCredentials(t *testing.T) {
 	snap, err := s.Snapshot(ctx)
 	if err != nil || snap.Connection.VLESS == nil || snap.Hysteria2 == nil || !snap.Hysteria2.Enabled || snap.Active()[0].UUID != testUUID {
 		t.Fatal("initial VLESS lost access or UDP")
+	}
+	if _, err := s.ChangeHysteria2(ctx, node.Hysteria2Change{Key: "disable-hy", ExpectedRevision: snap.Revision}); err != nil {
+		t.Fatal("HY2 disable failed")
+	}
+	retry.Key = "retry-inactive"
+	retry.ExpectedRevision = snap.Revision + 1
+	retry.AnyTLSPassword = ""
+	retry.Hysteria2Password = hySecret(3)
+	if _, err := s.Change(ctx, retry); !errors.Is(err, node.ErrConflict) {
+		t.Fatal("accepted a different inactive HY2 password")
+	}
+	retry.Hysteria2Password = ""
+	if _, err := s.Change(ctx, retry); err != nil {
+		t.Fatal("rejected current UUID without inactive passwords")
+	}
+	after, err := s.Snapshot(ctx)
+	if err != nil || after.Users[0].Hysteria2PasswordHash != snap.Users[0].Hysteria2PasswordHash || after.Users[0].CredentialRevision != snap.Users[0].CredentialRevision {
+		t.Fatal("current UUID rotation changed the retained HY2 credential")
 	}
 }
 

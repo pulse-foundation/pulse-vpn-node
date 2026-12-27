@@ -2,7 +2,7 @@ openapi: 3.0.3
 info:
   title: Pulse VPN Node
   version: 0.1.0
-  description: Agent/core readiness and managed single VLESS + REALITY connection with live users.
+  description: Agent/core readiness and managed VLESS + REALITY with optional Hysteria 2 and shared live users.
 security:
   - nodeToken: []
 paths:
@@ -177,6 +177,68 @@ paths:
           description: Missing or invalid bearer token
         '503':
           description: Telemetry service unavailable
+  /api/v1/hysteria2:
+    get:
+      operationId: getHysteria2
+      summary: Read managed Hysteria 2 intent and local readiness
+      responses:
+        '200':
+          description: The public CA and IP remain available after disabling the listener.
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [revision, appliedRevision, enabled, ready]
+                properties:
+                  revision: {type: integer, format: int64, minimum: 1}
+                  appliedRevision: {type: integer, format: int64, minimum: 0}
+                  enabled: {type: boolean}
+                  ready: {type: boolean, description: Verified local child and current authorization policy}
+                  ip: {type: string}
+                  caCertificate: {type: string, description: PEM trust anchor}
+                  version: {type: string, example: v2.14.1}
+        '401': {description: Missing or invalid bearer token}
+        '404': {description: Unmanaged node}
+        '503': {description: Management unavailable}
+    put:
+      operationId: changeHysteria2
+      summary: Enable or disable Hysteria 2 alongside the existing VLESS listener
+      description: Requires a managed VLESS connection. Enabling requires a literal server IP and a password for every current user including disabled users. Submit missing credentials atomically. Disabling retains the CA and credentials.
+      parameters:
+        - $ref: '#/components/parameters/IdempotencyKey'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: false
+              required: [expectedRevision, enabled]
+              properties:
+                expectedRevision: {type: integer, format: int64, minimum: 1}
+                enabled: {type: boolean}
+                ip: {type: string, description: Literal IPv4 or IPv6 address required on enable and omitted on disable}
+                credentials:
+                  type: array
+                  maxItems: 1024
+                  writeOnly: true
+                  items:
+                    type: object
+                    additionalProperties: false
+                    required: [name, uuid, hysteria2Password]
+                    properties:
+                      name: {type: string, pattern: '^[a-zA-Z0-9_-]{1,64}$'}
+                      uuid: {type: string, format: uuid}
+                      hysteria2Password:
+                        $ref: '#/components/schemas/Hysteria2Password'
+      responses:
+        '202':
+          $ref: '#/components/responses/AcceptedOperation'
+        '400': {description: Invalid input}
+        '401': {description: Missing or invalid bearer token}
+        '404': {description: Unmanaged node}
+        '409': {description: Stale revision, missing connection, credential conflict or changed idempotent request}
+        '503': {description: Management unavailable}
   /api/v1/traffic:
     get:
       operationId: getUserTraffic
@@ -288,6 +350,8 @@ paths:
               additionalProperties: false
               required: [enabled, expectedRevision]
               properties:
+                hysteria2Password:
+                  $ref: '#/components/schemas/Hysteria2Password'
                 accessPolicy:
                   $ref: '#/components/schemas/AccessPolicyChange'
                 uuid:
@@ -373,6 +437,8 @@ paths:
                   type: integer
                   format: int64
                   minimum: 1
+                hysteria2Password:
+                  $ref: '#/components/schemas/Hysteria2Password'
                 accessPolicy:
                   $ref: '#/components/schemas/AccessPolicyChange'
                 uuid:
@@ -451,6 +517,11 @@ components:
       type: http
       scheme: bearer
   schemas:
+    Hysteria2Password:
+      type: string
+      pattern: '^[A-Za-z0-9_-]{43}$'
+      writeOnly: true
+      description: Independent 32 random bytes, encoded as canonical unpadded base64url. Required for creation and rotation while Hysteria 2 is enabled.
     XHTTPTransport:
       type: object
       additionalProperties: false
@@ -680,11 +751,16 @@ components:
           enum: [starting, collecting, degraded]
         stale:
           type: boolean
-          description: No committed observation, observation older than ten seconds, or observation in the future
+          description: No committed Mihomo observation, observation older than ten seconds, or observation in the future
         observedAt:
           type: string
           format: date-time
           nullable: true
+          description: Latest committed sample time across the two current generations
+        hysteria2ObservedAt:
+          type: string
+          format: date-time
+          description: Fresh Hysteria 2 observation time when reporting active-source session counts
         error:
           type: string
           description: Sanitized collection failure
@@ -717,6 +793,14 @@ components:
                 type: string
                 pattern: '^[0-9]+$'
                 description: Destination to client payload bytes
+              hysteria2:
+                type: object
+                description: Included in the lifetime totals above. Omitted when Hysteria 2 session information is unavailable or stale. Confirmed disable retains the historical subtotal with zero sessions.
+                required: [uploadBytes, downloadBytes, onlineSessions]
+                properties:
+                  uploadBytes: {type: string, pattern: '^[0-9]+$'}
+                  downloadBytes: {type: string, pattern: '^[0-9]+$'}
+                  onlineSessions: {type: integer, minimum: 0, description: Authorized QUIC connections}
               lastActivityAt:
                 type: string
                 format: date-time
@@ -761,6 +845,8 @@ components:
           type: object
           required: [connectionCreate, userDelete, userRotate]
           properties:
+            hysteria2Version: {type: integer, enum: [1], description: Managed Hysteria 2 resource version}
+            hysteria2Ready: {type: boolean, description: Local Hysteria 2 readiness when enabled}
             connectionTransports:
               type: array
               minItems: 1

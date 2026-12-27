@@ -13,8 +13,11 @@ import (
 	"time"
 )
 
-const BackupSchemaVersion = 9
+const BackupSchemaVersion = 10
 const maxBackupSize = 64 << 20
+const trafficRestoreSQL = `INSERT INTO node_traffic_totals SELECT * FROM jsonb_populate_recordset(NULL::node_traffic_totals,$1)`
+const legacyTrafficRestoreSQL = `INSERT INTO node_traffic_totals(user_name,upload_bytes,download_bytes,last_activity_at)
+ SELECT user_name,upload_bytes,download_bytes,last_activity_at FROM jsonb_populate_recordset(NULL::node_traffic_totals,$1)`
 
 // DatabaseBackup is a secret-bearing logical snapshot, never an HTTP/log DTO.
 // Connection secrets, retired credentials, audit history and totals are included.
@@ -32,6 +35,7 @@ type DatabaseBackup struct {
 }
 
 type RecoveryUser struct {
+	Hysteria2Password  string     `json:"hysteria2Password,omitempty"`
 	Name               string     `json:"name"`
 	UUID               string     `json:"uuid"`
 	Enabled            bool       `json:"enabled"`
@@ -42,6 +46,7 @@ type RecoveryUser struct {
 	ForceHold          bool       `json:"forceHold"`
 }
 type RecoveryIntent struct {
+	Hysteria2Enabled  *bool          `json:"hysteria2Enabled,omitempty"`
 	RequestID         string         `json:"requestId,omitempty"`
 	Complete          bool           `json:"complete"`
 	RevisionFloor     int64          `json:"revisionFloor"`
@@ -161,6 +166,7 @@ func (s *Store) RestoreBackup(ctx context.Context, b DatabaseBackup, intent *Rec
 		return resumeRecovery(ctx, tx, currentRevision, intent, requestHash)
 	}
 	var state struct {
+		Hysteria2             json.RawMessage `json:"hysteria2"`
 		Revision              int64           `json:"revision"`
 		Initialized           bool            `json:"initialized"`
 		ConnectionInitialized bool            `json:"connection_initialized"`
@@ -174,8 +180,16 @@ func (s *Store) RestoreBackup(ctx context.Context, b DatabaseBackup, intent *Rec
 	if err != nil || connection != nil && !state.ConnectionInitialized {
 		return result, node.ErrInvalid
 	}
-	if _, err = tx.Exec(ctx, `UPDATE node_user_state SET initialized=true,revision=$1,applied_revision=0,connection_initialized=$2,vless_connection=$3,recovery_generation=$4,recovery_pending=$5,recovery_request_id=$6,recovery_request_hash=$7,recovery_restore_revision=$1 WHERE singleton`, revision, state.ConnectionInitialized, connection, id, result.Pending, requestID, requestHash); err != nil {
+	hy, err := restoreHysteria2(b.SchemaVersion, state.Hysteria2, intent)
+	if err != nil || hy != nil && connection == nil {
+		return result, node.ErrInvalid
+	}
+	if _, err = tx.Exec(ctx, `UPDATE node_user_state SET initialized=true,revision=$1,applied_revision=0,connection_initialized=$2,vless_connection=$3,recovery_generation=$4,recovery_pending=$5,recovery_request_id=$6,recovery_request_hash=$7,recovery_restore_revision=$1,hysteria2=$8 WHERE singleton`, revision, state.ConnectionInitialized, connection, id, result.Pending, requestID, requestHash, hy); err != nil {
 		return result, sanitized(err)
+	}
+	trafficSQL := trafficRestoreSQL
+	if b.SchemaVersion < 10 {
+		trafficSQL = legacyTrafficRestoreSQL
 	}
 	for _, item := range []struct {
 		query string
@@ -185,10 +199,15 @@ func (s *Store) RestoreBackup(ctx context.Context, b DatabaseBackup, intent *Rec
 		{"INSERT INTO node_user_credentials SELECT * FROM jsonb_populate_recordset(NULL::node_user_credentials,$1)", b.Credentials},
 		{"INSERT INTO node_user_operations SELECT * FROM jsonb_populate_recordset(NULL::node_user_operations,$1)", b.Operations},
 		{"INSERT INTO node_access_policy_events SELECT * FROM jsonb_populate_recordset(NULL::node_access_policy_events,$1)", b.PolicyEvents},
-		{"INSERT INTO node_traffic_totals SELECT * FROM jsonb_populate_recordset(NULL::node_traffic_totals,$1)", b.TrafficTotals},
+		{trafficSQL, b.TrafficTotals},
 	} {
 		if _, err = tx.Exec(ctx, item.query, []byte(item.data)); err != nil {
 			return result, sanitized(err)
+		}
+	}
+	if b.SchemaVersion < 10 {
+		if _, err = tx.Exec(ctx, "UPDATE node_users SET hysteria2_password_hash=NULL"); err != nil {
+			return result, node.ErrUnavailable
 		}
 	}
 	if _, err = tx.Exec(ctx, `UPDATE node_users SET recovery_hold_revision=CASE WHEN expires_at IS NOT NULL OR recovery_hold_id IS NOT NULL OR expiry_enforced_revision>0 THEN GREATEST(policy_revision,1) ELSE 0 END,recovery_hold_id=$1`, id); err != nil {
@@ -200,6 +219,17 @@ func (s *Store) RestoreBackup(ctx context.Context, b DatabaseBackup, intent *Rec
 	if !result.Pending {
 		if err = reconcileRecoveryUsers(ctx, tx, intent, id, revision); err != nil {
 			return result, err
+		}
+	}
+	if hy != nil {
+		settings, err := decodeHysteria2(hy)
+		if err != nil {
+			return result, err
+		}
+		if settings.Enabled {
+			if err = checkHysteria2Credentials(ctx, tx); err != nil {
+				return result, err
+			}
 		}
 	}
 	if _, err = tx.Exec(ctx, `UPDATE node_traffic_state SET accounting_epoch=gen_random_uuid(),accounting_sequence=0,generation='',sequence=0,observed_at=NULL,pruned_before=NULL,reset_count=reset_count+1; DELETE FROM node_traffic_checkpoints`); err != nil {
@@ -236,6 +266,11 @@ func validateRecoveryIntent(intent *RecoveryIntent) error {
 	seen := map[string]bool{}
 	uuids := map[string]bool{}
 	for _, u := range intent.Users {
+		if u.Hysteria2Password != "" {
+			if _, err := node.Hysteria2Hash(u.Hysteria2Password); err != nil {
+				return node.ErrInvalid
+			}
+		}
 		if !namePattern.MatchString(u.Name) || !uuidPattern.MatchString(u.UUID) || u.UUID == "00000000-0000-0000-0000-000000000000" || u.PolicyRevision < 0 || (u.ExpiresAt != nil && u.PolicyRevision < 1) || seen[u.Name] || uuids[u.UUID] {
 			return node.ErrInvalid
 		}
@@ -256,10 +291,23 @@ func reconcileRecoveryUsers(ctx context.Context, tx pgx.Tx, intent *RecoveryInte
 	trusted := intent.ClockSynchronized && !intent.ControllerUTC.IsZero() && time.Since(intent.ControllerUTC).Abs() <= 120*time.Second
 	for _, u := range intent.Users {
 		var wasFinite, wasExpired bool
+		var oldUUID, oldHash string
 		var oldPolicy int64
-		if err := tx.QueryRow(ctx, "SELECT EXISTS(SELECT 1 FROM node_users WHERE name=$1 AND (expires_at IS NOT NULL OR recovery_hold_revision>0)),COALESCE((SELECT policy_revision FROM node_users WHERE name=$1),0),COALESCE((SELECT expiry_enforced_revision>0 FROM node_users WHERE name=$1),false)", u.Name).Scan(&wasFinite, &oldPolicy, &wasExpired); err != nil {
+		if err := tx.QueryRow(ctx, `SELECT COALESCE(uuid::text,''),COALESCE(hysteria2_password_hash,''),COALESCE(policy_revision,0),
+ expires_at IS NOT NULL OR COALESCE(recovery_hold_revision,0)>0,COALESCE(expiry_enforced_revision,0)>0
+ FROM (SELECT $1::text AS name) requested LEFT JOIN node_users USING(name)`, u.Name).Scan(&oldUUID, &oldHash, &oldPolicy, &wasFinite, &wasExpired); err != nil {
 			return node.ErrUnavailable
 		}
+		hash := ""
+		if u.Hysteria2Password != "" {
+			hash, _ = node.Hysteria2Hash(u.Hysteria2Password)
+			if oldHash != "" && (oldUUID == u.UUID) != (hash == oldHash) {
+				return node.ErrConflict
+			}
+		} else if oldUUID == u.UUID {
+			hash = oldHash
+		}
+
 		if u.PolicyRevision < oldPolicy {
 			return node.ErrConflict
 		}
@@ -274,6 +322,9 @@ func reconcileRecoveryUsers(ctx context.Context, tx pgx.Tx, intent *RecoveryInte
 		}
 		if _, err := tx.Exec(ctx, `INSERT INTO node_users(name,uuid,enabled,deleted,credential_revision,policy_revision,expires_at,expiry_enforced_revision,renewal_revision,recovery_hold_id,recovery_hold_revision)
  VALUES($1,$2,$3,false,$4,$5,$6,$7,0,$8,$5) ON CONFLICT(name) DO UPDATE SET uuid=EXCLUDED.uuid,enabled=EXCLUDED.enabled,deleted=false,credential_revision=EXCLUDED.credential_revision,policy_revision=EXCLUDED.policy_revision,expires_at=EXCLUDED.expires_at,expiry_enforced_revision=EXCLUDED.expiry_enforced_revision,recovery_hold_id=EXCLUDED.recovery_hold_id,recovery_hold_revision=EXCLUDED.recovery_hold_revision`, u.Name, u.UUID, u.Enabled, revision, u.PolicyRevision, u.ExpiresAt, expiryRevision, holdID); err != nil {
+			return sanitized(err)
+		}
+		if _, err := tx.Exec(ctx, "UPDATE node_users SET hysteria2_password_hash=NULLIF($2,'') WHERE name=$1", u.Name, hash); err != nil {
 			return sanitized(err)
 		}
 		var entropy [16]byte
@@ -365,7 +416,7 @@ func restoreConnection(version int, settings, endpoints json.RawMessage) ([]byte
 	if string(settings) == "null" {
 		return nil, nil
 	}
-	if version == 9 {
+	if version >= 9 {
 		_, err := decodeConnection(settings)
 		return settings, err
 	}

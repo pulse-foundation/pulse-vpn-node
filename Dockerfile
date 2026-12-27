@@ -1,3 +1,9 @@
+FROM scratch AS hysteria-amd64
+ADD --chmod=0555 --checksum=sha256:365d2ad2c8c3c5318930ed85f9ed2c204154af4159da327d44253f66fc200115 https://github.com/HyNetworks/hysteria/releases/download/app/v2.14.1/hysteria-linux-amd64 /hysteria
+FROM scratch AS hysteria-arm64
+ADD --chmod=0555 --checksum=sha256:01dc94b66fbe0b59e8ccfcc9884bf86436f705aa85d5ad91b41e4392edc2ac18 https://github.com/HyNetworks/hysteria/releases/download/app/v2.14.1/hysteria-linux-arm64 /hysteria
+FROM hysteria-${TARGETARCH} AS hysteria
+
 FROM metacubex/mihomo:v1.19.35@sha256:7f176a7a6d3f7b6a96aef3c3c811962c58e95e2508f30f6d5fc4a1d9f5936c40 AS core
 FROM golang:1.27-bookworm@sha256:d545147393d9f53226bb60624f0f53a6173493c9d3eb456ec800e15b9152036e AS check
 WORKDIR /src
@@ -20,8 +26,10 @@ RUN apk add --no-cache \
     busybox=1.38.0-r13 busybox-binsh=1.38.0-r13 ssl_client=1.38.0-r13 \
     libcrypto3=3.5.10-r0 libssl3=3.5.10-r0
 COPY --from=check /out/pulse-vpn-node /usr/local/bin/pulse-vpn-node
+COPY --from=hysteria /hysteria /usr/local/bin/hysteria
 COPY --from=core /mihomo /usr/local/bin/mihomo
 COPY --from=check /etc/ssl/certs/ca-certificates.crt /etc/ssl/certs/ca-certificates.crt
+ADD --checksum=sha256:b279cfdac4db4b077f0660b5d8156d50a8bc7bd410036dc356499af43c4e84f5 --chmod=0444 https://raw.githubusercontent.com/apernet/hysteria/9e099131c474a699d2c310bab676d0d717c497f0/LICENSE.md /usr/share/doc/pulse-vpn-node/hysteria-LICENSE.md
 COPY LICENSE docs/dependencies.md /usr/share/doc/pulse-vpn-node/
 RUN mkdir -p /run/pulse-node && chown 10001:10001 /run/pulse-node && chmod 700 /run/pulse-node
 USER 10001:10001

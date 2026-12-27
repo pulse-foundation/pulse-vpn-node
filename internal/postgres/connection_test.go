@@ -148,7 +148,7 @@ func TestCreateXHTTPAndRestore(t *testing.T) {
 		t.Fatal("created wrong transport")
 	}
 	backup, err := s.ExportBackup(ctx)
-	if err != nil || backup.SchemaVersion != 9 {
+	if err != nil || backup.SchemaVersion != 10 {
 		t.Fatal("export failed")
 	}
 	var state map[string]json.RawMessage

@@ -69,7 +69,15 @@ func (s *runtimeSampler) Sample(ctx context.Context) telemetry.Sample {
 		sample.Metrics = append(sample.Metrics, telemetry.Metric{Name: name, Scope: "process", Unit: unit, Reason: reason, ObservedAt: time.Now().UTC()})
 	}
 	gauge("agent.uptime", "seconds", now.Sub(s.agentStart).Seconds())
-	gauge("core.uptime", "seconds", now.Sub(s.coreStart).Seconds())
+	started := s.coreStart
+	if managed, ok := s.core.(*supervisor); ok {
+		started = managed.Started()
+	}
+	if started.IsZero() || started.After(now) {
+		missing("core.uptime", "seconds", "unavailable")
+	} else {
+		gauge("core.uptime", "seconds", now.Sub(started).Seconds())
+	}
 	readyCtx, cancel := context.WithTimeout(ctx, time.Second)
 	version, err := s.core.Ready(readyCtx)
 	cancel()

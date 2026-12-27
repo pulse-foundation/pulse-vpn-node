@@ -73,6 +73,7 @@ var schemaMigrationFiles = []string{
 	"migrations/007_last_activity.sql",
 	"migrations/008_connection_endpoints.sql",
 	"migrations/009_connection_transport.sql",
+	"migrations/010_hysteria2.sql",
 }
 
 // Migrate applies reviewed embedded SQL atomically and records its checksum.
@@ -169,27 +170,31 @@ func lockState(ctx context.Context, tx pgx.Tx) (int64, bool, error) {
 }
 func snapshot(ctx context.Context, tx pgx.Tx, revision int64) (node.UserSnapshot, error) {
 	result := node.UserSnapshot{Revision: revision, Users: []node.ManagedUser{}}
-	var settings []byte
+	var settings, hy []byte
 	var recovery node.RecoveryStatus
-	if err := tx.QueryRow(ctx, "SELECT connection_initialized,vless_connection,COALESCE(recovery_generation::text,''),recovery_pending,COALESCE(recovery_request_id::text,''),recovery_restore_revision FROM node_user_state WHERE singleton").Scan(&result.Managed, &settings, &recovery.Generation, &recovery.Pending, &recovery.RequestID, &recovery.RestoreRevision); err != nil {
+	if err := tx.QueryRow(ctx, "SELECT connection_initialized,vless_connection,hysteria2,COALESCE(recovery_generation::text,''),recovery_pending,COALESCE(recovery_request_id::text,''),recovery_restore_revision FROM node_user_state WHERE singleton").Scan(&result.Managed, &settings, &hy, &recovery.Generation, &recovery.Pending, &recovery.RequestID, &recovery.RestoreRevision); err != nil {
 		return result, node.ErrUnavailable
 	}
 	if recovery.Generation != "" {
 		result.Recovery = &recovery
 	}
 	var err error
+	result.Hysteria2, err = decodeHysteria2(hy)
+	if err != nil {
+		return result, err
+	}
 	result.Connection, err = decodeConnection(settings)
 	if err != nil {
 		return result, err
 	}
-	rows, err := tx.Query(ctx, "SELECT u.name,u.uuid::text,u.enabled,u.credential_revision,c.runtime_name,u.expires_at,u.policy_revision,u.expiry_enforced_revision,u.renewal_revision,COALESCE(u.recovery_hold_id::text,''),u.recovery_hold_revision,COALESCE(u.released_recovery_hold_id::text,''),u.recovery_release_policy_revision FROM node_users u JOIN node_user_credentials c ON c.uuid=u.uuid WHERE NOT u.deleted ORDER BY u.name LIMIT $1", maxUsers+1)
+	rows, err := tx.Query(ctx, "SELECT u.name,u.uuid::text,COALESCE(u.hysteria2_password_hash,''),u.enabled,u.credential_revision,c.runtime_name,u.expires_at,u.policy_revision,u.expiry_enforced_revision,u.renewal_revision,COALESCE(u.recovery_hold_id::text,''),u.recovery_hold_revision,COALESCE(u.released_recovery_hold_id::text,''),u.recovery_release_policy_revision FROM node_users u JOIN node_user_credentials c ON c.uuid=u.uuid WHERE NOT u.deleted ORDER BY u.name LIMIT $1", maxUsers+1)
 	if err != nil {
 		return node.UserSnapshot{}, node.ErrUnavailable
 	}
 	defer rows.Close()
 	for rows.Next() {
 		var u node.ManagedUser
-		if err := rows.Scan(&u.Name, &u.UUID, &u.Enabled, &u.CredentialRevision, &u.RuntimeName, &u.ExpiresAt, &u.PolicyRevision, &u.ExpiryEnforcedRevision, &u.RenewalRevision, &u.RecoveryHoldID, &u.RecoveryHoldRevision, &u.ReleasedRecoveryHoldID, &u.RecoveryReleasePolicyRevision); err != nil {
+		if err := rows.Scan(&u.Name, &u.UUID, &u.Hysteria2PasswordHash, &u.Enabled, &u.CredentialRevision, &u.RuntimeName, &u.ExpiresAt, &u.PolicyRevision, &u.ExpiryEnforcedRevision, &u.RenewalRevision, &u.RecoveryHoldID, &u.RecoveryHoldRevision, &u.ReleasedRecoveryHoldID, &u.RecoveryReleasePolicyRevision); err != nil {
 			return node.UserSnapshot{}, node.ErrUnavailable
 		}
 		result.Users = append(result.Users, u)
@@ -298,6 +303,11 @@ func (s *Store) Change(ctx context.Context, c node.UserChange) (node.Operation, 
 	if !keyPattern.MatchString(c.Key) || !namePattern.MatchString(c.Name) || c.ExpectedRevision < 0 || (c.UUID != "" && !validUUID(c.UUID)) || (c.Kind != "" && c.Kind != "delete" && c.Kind != "rotate") || (c.Kind == "delete" && c.UUID != "") || (c.Kind == "rotate" && c.UUID == "") {
 		return node.Operation{}, node.ErrInvalid
 	}
+	if c.Hysteria2Password != "" {
+		if _, err := node.Hysteria2Hash(c.Hysteria2Password); err != nil || c.Kind == "delete" {
+			return node.Operation{}, node.ErrInvalid
+		}
+	}
 	if c.AccessPolicy != nil {
 		if (c.Kind != "" && c.Kind != "rotate") || (c.Kind == "rotate" && (c.AccessPolicy.Renew || c.AccessPolicy.Recovery != nil)) || c.AccessPolicy.Revision < 1 || c.AccessPolicy.ExpiresAt != nil && (c.AccessPolicy.ExpiresAt.Year() < 1 || c.AccessPolicy.ExpiresAt.Year() > 9999) {
 			return node.Operation{}, node.ErrInvalid
@@ -319,7 +329,33 @@ func (s *Store) Change(ctx context.Context, c node.UserChange) (node.Operation, 
 		policy, _ := json.Marshal(c.AccessPolicy)
 		body = append(append(body, '\n'), policy...)
 	}
+	if c.Hysteria2Password != "" {
+		body = append(append(body, '\n'), c.Hysteria2Password...)
+	}
 	hash := sha256.Sum256(body)
+	return s.change(ctx, c.Key, c.ExpectedRevision, hash, func(ctx context.Context, tx pgx.Tx, revision int64) error {
+		// A user intent cannot be verified applied without a connection. Idle nodes
+		// expose reads/revisions so callers can create the singleton first.
+		var idle bool
+		if err = tx.QueryRow(ctx, "SELECT connection_initialized AND vless_connection IS NULL FROM node_user_state WHERE singleton").Scan(&idle); err != nil {
+			return node.ErrUnavailable
+		}
+		if idle {
+			return node.ErrConflict
+		}
+		if err := changeUser(ctx, tx, c, revision); err != nil {
+			return err
+		}
+		if c.AccessPolicy != nil {
+			if err := changeAccessPolicy(ctx, tx, c); err != nil {
+				return err
+			}
+		}
+		return nil
+	})
+}
+
+func (s *Store) change(ctx context.Context, key string, expected int64, hash [32]byte, apply func(context.Context, pgx.Tx, int64) error) (node.Operation, error) {
 	ctx, cancel := context.WithTimeout(ctx, queryTimeout)
 	defer cancel()
 	tx, err := s.pool.Begin(ctx)
@@ -340,7 +376,7 @@ func (s *Store) Change(ctx context.Context, c node.UserChange) (node.Operation, 
 	}
 	var existing node.Operation
 	var savedHash []byte
-	err = tx.QueryRow(ctx, "SELECT revision,state,error,request_hash FROM node_user_operations WHERE idempotency_key=$1", c.Key).Scan(&existing.Revision, &existing.State, &existing.Error, &savedHash)
+	err = tx.QueryRow(ctx, "SELECT revision,state,error,request_hash FROM node_user_operations WHERE idempotency_key=$1", key).Scan(&existing.Revision, &existing.State, &existing.Error, &savedHash)
 	if err == nil {
 		if string(savedHash) != string(hash[:]) {
 			return node.Operation{}, node.ErrConflict
@@ -350,36 +386,23 @@ func (s *Store) Change(ctx context.Context, c node.UserChange) (node.Operation, 
 	if !errors.Is(err, pgx.ErrNoRows) {
 		return node.Operation{}, node.ErrUnavailable
 	}
-	if c.ExpectedRevision != revision {
+	if expected != revision {
 		return node.Operation{}, node.ErrConflict
 	}
 
-	// A user intent cannot be verified applied without a connection. Idle nodes
-	// expose reads/revisions so callers can create the singleton first.
-	var idle bool
-	if err = tx.QueryRow(ctx, "SELECT connection_initialized AND vless_connection IS NULL FROM node_user_state WHERE singleton").Scan(&idle); err != nil {
-		return node.Operation{}, node.ErrUnavailable
-	}
-	if idle {
-		return node.Operation{}, node.ErrConflict
-	}
 	// Overflow is an unavailable store, never a wrapped credential revision.
 	if revision == int64(1<<63-1) {
 		return node.Operation{}, node.ErrUnavailable
 	}
-	if err = changeUser(ctx, tx, c, revision+1); err != nil {
+	revision++
+	if err = apply(ctx, tx, revision); err != nil {
 		return node.Operation{}, err
 	}
-	if c.AccessPolicy != nil {
-		if err = changeAccessPolicy(ctx, tx, c); err != nil {
-			return node.Operation{}, err
-		}
-	}
-	revision++
+
 	if _, err = tx.Exec(ctx, "UPDATE node_user_state SET revision=$1 WHERE singleton", revision); err != nil {
 		return node.Operation{}, node.ErrUnavailable
 	}
-	if _, err = tx.Exec(ctx, "INSERT INTO node_user_operations(revision,idempotency_key,request_hash,state) VALUES($1,$2,$3,'queued')", revision, c.Key, hash[:]); err != nil {
+	if _, err = tx.Exec(ctx, "INSERT INTO node_user_operations(revision,idempotency_key,request_hash,state) VALUES($1,$2,$3,'queued')", revision, key, hash[:]); err != nil {
 		return node.Operation{}, sanitized(err)
 	}
 	if err = tx.Commit(ctx); err != nil {

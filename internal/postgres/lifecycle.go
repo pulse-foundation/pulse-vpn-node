@@ -108,75 +108,45 @@ func (s *Store) changeConnection(ctx context.Context, key string, expected int64
 		return node.Operation{}, node.ErrInvalid
 	}
 	hash := sha256.Sum256(append([]byte(kind), raw...))
-	ctx, cancel := context.WithTimeout(ctx, queryTimeout)
-	defer cancel()
-	tx, err := s.pool.Begin(ctx)
-	if err != nil {
-		return node.Operation{}, node.ErrUnavailable
-	}
-	defer tx.Rollback(ctx)
-	revision, initialized, err := lockState(ctx, tx)
-	if err != nil || !initialized {
-		return node.Operation{}, node.ErrUnavailable
-	}
-	var prior node.Operation
-	var savedHash []byte
-	err = tx.QueryRow(ctx, "SELECT revision,state,error,request_hash FROM node_user_operations WHERE idempotency_key=$1", key).Scan(&prior.Revision, &prior.State, &prior.Error, &savedHash)
-	if err == nil {
-		if string(savedHash) != string(hash[:]) {
-			return node.Operation{}, node.ErrConflict
+	return s.change(ctx, key, expected, hash, func(ctx context.Context, tx pgx.Tx, revision int64) error {
+		var settings []byte
+		var managed bool
+		if err = tx.QueryRow(ctx, "SELECT connection_initialized,vless_connection FROM node_user_state WHERE singleton").Scan(&managed, &settings); err != nil || !managed {
+			return node.ErrUnavailable
 		}
-		return prior, nil
-	}
-	if !errors.Is(err, pgx.ErrNoRows) {
-		return node.Operation{}, node.ErrUnavailable
-	}
-	if expected != revision {
-		return node.Operation{}, node.ErrConflict
-	}
-	var settings []byte
-	var managed, pending bool
-	if err = tx.QueryRow(ctx, "SELECT connection_initialized,vless_connection,recovery_pending FROM node_user_state WHERE singleton").Scan(&managed, &settings, &pending); err != nil || !managed {
-		return node.Operation{}, node.ErrUnavailable
-	}
-	if pending {
-		return node.Operation{}, node.ErrConflict
-	}
-	current, err := decodeConnection(settings)
-	if err != nil {
-		return node.Operation{}, err
-	}
-	v, err := change(current)
-	if err != nil {
-		return node.Operation{}, err
-	}
-	settings, err = encodeConnection(v)
-	if err != nil {
-		return node.Operation{}, node.ErrUnavailable
-	}
-	if revision == int64(1<<63-1) {
-		return node.Operation{}, node.ErrUnavailable
-	}
-	revision++
-	if _, err = tx.Exec(ctx, "UPDATE node_user_state SET revision=$1,vless_connection=$2 WHERE singleton", revision, settings); err != nil {
-		return node.Operation{}, node.ErrUnavailable
-	}
-	if _, err = tx.Exec(ctx, "INSERT INTO node_user_operations(revision,idempotency_key,request_hash,state) VALUES($1,$2,$3,'queued')", revision, key, hash[:]); err != nil {
-		return node.Operation{}, sanitized(err)
-	}
-	if err = tx.Commit(ctx); err != nil {
-		return node.Operation{}, node.ErrUnavailable
-	}
-	return node.Operation{Revision: revision, State: "queued"}, nil
+		current, err := decodeConnection(settings)
+		if err != nil {
+			return err
+		}
+		v, err := change(current)
+		if err != nil {
+			return err
+		}
+		settings, err = encodeConnection(v)
+		if err != nil {
+			return node.ErrUnavailable
+		}
+		if _, err = tx.Exec(ctx, "UPDATE node_user_state SET revision=$1,vless_connection=$2 WHERE singleton", revision, settings); err != nil {
+			return node.ErrUnavailable
+		}
+		return nil
+	})
 }
 
 func changeUser(ctx context.Context, tx pgx.Tx, c node.UserChange, revision int64) error {
-	var identity string
+	var identity, currentHash string
 	var deleted bool
-	err := tx.QueryRow(ctx, "SELECT uuid::text,deleted FROM node_users WHERE name=$1", c.Name).Scan(&identity, &deleted)
+	err := tx.QueryRow(ctx, "SELECT uuid::text,deleted,COALESCE(hysteria2_password_hash,'') FROM node_users WHERE name=$1", c.Name).Scan(&identity, &deleted, &currentHash)
 	exists := err == nil
 	if err != nil && !errors.Is(err, pgx.ErrNoRows) {
 		return node.ErrUnavailable
+	}
+	var hash string
+	if c.Hysteria2Password != "" {
+		hash, err = node.Hysteria2Hash(c.Hysteria2Password)
+		if err != nil {
+			return err
+		}
 	}
 	switch c.Kind {
 	case "delete":
@@ -194,19 +164,32 @@ func changeUser(ctx context.Context, tx pgx.Tx, c node.UserChange, revision int6
 		}
 		// A durable retry with the same UUID preserves identity and its generation.
 		if identity == c.UUID {
+			if hash != currentHash {
+				return node.ErrConflict
+			}
 			return nil
 		}
 	default:
 		if exists && !deleted {
-			if c.UUID != "" {
+			if c.UUID != "" || hash != "" && currentHash != "" && hash != currentHash {
 				return node.ErrConflict
 			}
-			_, err = tx.Exec(ctx, "UPDATE node_users SET enabled=$2 WHERE name=$1", c.Name, c.Enabled)
+			_, err = tx.Exec(ctx, "UPDATE node_users SET enabled=$2,hysteria2_password_hash=COALESCE(hysteria2_password_hash,NULLIF($3,'')) WHERE name=$1", c.Name, c.Enabled, hash)
 			return sanitized(err)
 		}
 		if c.UUID == "" {
 			return node.ErrInvalid
 		}
+	}
+	var enabled bool
+	if err = tx.QueryRow(ctx, "SELECT COALESCE((hysteria2->>'enabled')::boolean,false) FROM node_user_state WHERE singleton").Scan(&enabled); err != nil {
+		return node.ErrUnavailable
+	}
+	if enabled && hash == "" {
+		return node.ErrInvalid
+	}
+	if hash != "" && hash == currentHash {
+		return node.ErrConflict
 	}
 	// Credential history is never reused. Bound its growth rather than silently
 	// forgetting revoked credentials or allowing an unbounded sweep snapshot.
@@ -250,6 +233,9 @@ func changeUser(ctx context.Context, tx pgx.Tx, c node.UserChange, revision int6
 		_, err = tx.Exec(ctx, "INSERT INTO node_users(name,uuid,enabled,credential_revision) VALUES($1,$2,$3,$4)", c.Name, c.UUID, c.Enabled, revision)
 	}
 	if err != nil {
+		return sanitized(err)
+	}
+	if _, err = tx.Exec(ctx, "UPDATE node_users SET hysteria2_password_hash=NULLIF($2,'') WHERE name=$1", c.Name, hash); err != nil {
 		return sanitized(err)
 	}
 	_, err = tx.Exec(ctx, "INSERT INTO node_user_credentials(uuid,user_name,runtime_name) VALUES($1,$2,$3)", c.UUID, c.Name, runtimeName)

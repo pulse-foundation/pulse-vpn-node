@@ -1,10 +1,28 @@
 # Approximate per-user traffic
 
-Traffic accounting is available in PostgreSQL-managed mode. It uses the existing pinned Mihomo
-v1.19.35, with no core patches, process reloads, or additional public controller ports.
+Traffic accounting is available in PostgreSQL-managed mode. It uses the pinned Mihomo
+v1.19.35 and optional Hysteria 2 v2.14.1 without core patches or public controller ports.
 Run the explicit `migrate` command before starting the updated agent (the managed Compose migration
 service does this). Migration `002_traffic.sql` adds totals and checkpoints without modifying `001_users.sql`.
 Use the same local managed setup described in [live users](live-users.md).
+
+## Hysteria 2
+
+Migration 010 adds independent generation and sequence checkpoints for Hysteria 2.
+Both sources share one accounting epoch and monotonically increasing export sequence.
+The lifetime byte totals include both protocols. When the latest Hysteria 2 sample is
+available and fresh, the optional user field `hysteria2` contains its lifetime
+`uploadBytes` and `downloadBytes`, and `onlineSessions` counts authorized QUIC connections.
+Subtract the Hysteria 2 subtotal to obtain VLESS bytes. `live` remains specific to Mihomo.
+A stale or unavailable session observation omits the Hysteria 2 field. Once disable
+is confirmed, the historical subtotal remains available with zero online sessions.
+
+The Hysteria 2 collector reads `/online` then `/traffic?clear=1` every two seconds.
+It attributes tx to upload and rx to download. Each batch is committed with its sequence,
+activity and totals. On uncertain commit the same batch is retried before the next read.
+A lost clear response or crash before commit can lose bytes. The agent reports observed gaps
+in its logs. A restart changes only that source's generation. Backups preserve totals
+and omit live checkpoints and session IDs.
 
 ## API
 
@@ -26,12 +44,14 @@ consumers do not silently lose integer precision. The OpenAPI contract is in `ap
 }
 ```
 
-Upload means client to destination; download means destination to client. These are Mihomo-observed
-TCP/UDP payload bytes, not VPS interface traffic or a billable wire-byte total. The direction comes
+Upload means client to destination; download means destination to client. These are VPN payload
+TCP/UDP bytes, not VPS interface traffic or a billable wire-byte total. The direction comes
 from the pinned [Mihomo trackers](https://github.com/MetaCubeX/mihomo/blob/v1.19.35/tunnel/statistic/tracker.go).
 
-`observedAt` identifies the last successfully persisted sample; `null` means no sample for the current
-core generation. `state` is `starting`, `collecting` or `degraded`. A failed poll/commit reports a generic
+`observedAt` is the latest persisted sample time across the two current generations. It is
+`null` before either source has a sample. `hysteria2ObservedAt` accompanies fresh Hysteria 2
+session counts and is omitted for disabled or unavailable observations. `state` and `stale`
+describe Mihomo independently of Hysteria 2. `state` is `starting`, `collecting` or `degraded`. A failed poll/commit reports a generic
 error without refreshing the observation time. `stale` becomes true if there is no saved sample or it
 is older than ten seconds or in the future. Recent saved data can remain non-stale while the collector reports degraded.
 An unavailable database or unconfigured accounting returns HTTP 503, not zeros. Core readiness remains
@@ -50,8 +70,8 @@ from old totals or checkpoints. Apply migrations through the normal managed Comp
 The date is committed atomically with traffic totals and survives core/container restart, checkpoint
 pruning, credential rotation and disabling access. Like totals, a deleted identity's date remains
 hidden and is retained if that stable name is recreated. Backward clock changes never lower it.
-Logical backups use schema 9. Schema 6 and 7 backups retain their RAW connection on restore.
-Schema 6 has unknown activity. Older Node versions cannot restore schema 9 backups or operate on
+Logical backups use schema 10. Schema 6 and 7 backups retain their RAW connection on restore.
+Schema 6 has unknown activity. Older Node versions cannot restore schema 10 backups or operate on
 the upgraded database. Transport changes retain the same user totals and accounting epoch.
 
 The same user field is included in the heartbeat's `trafficSnapshot` sent to Pulse. The panel must

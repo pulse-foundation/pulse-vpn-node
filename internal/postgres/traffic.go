@@ -275,18 +275,22 @@ func (s *Store) TrafficTotals(ctx context.Context) (traffic.Totals, error) {
 	}
 	defer tx.Rollback(ctx)
 	result := traffic.Totals{Users: []traffic.UserTotal{}}
-	if err = tx.QueryRow(ctx, `SELECT accounting_epoch::text,accounting_sequence,observed_at,reset_count,skipped_connections FROM node_traffic_state WHERE singleton`).Scan(&result.AccountingEpoch, &result.AccountingSequence, &result.ObservedAt, &result.ResetCount, &result.SkippedConnections); err != nil {
+	if err = tx.QueryRow(ctx, `SELECT accounting_epoch::text,accounting_sequence,observed_at,reset_count,skipped_connections,generation,sequence,hysteria2_generation,hysteria2_sequence,hysteria2_observed_at,COALESCE((SELECT NOT (hysteria2->>'enabled')::boolean FROM node_user_state WHERE singleton),false) FROM node_traffic_state WHERE singleton`).Scan(&result.AccountingEpoch, &result.AccountingSequence, &result.ObservedAt, &result.ResetCount, &result.SkippedConnections, &result.VLESSGeneration, &result.VLESSSequence, &result.Hysteria2Generation, &result.Hysteria2Sequence, &result.Hysteria2ObservedAt, &result.Hysteria2Disabled); err != nil {
 		return traffic.Totals{}, node.ErrUnavailable
 	}
-	rows, err := tx.Query(ctx, `SELECT u.name,u.enabled,COALESCE(t.upload_bytes,0),COALESCE(t.download_bytes,0),t.last_activity_at FROM node_users u LEFT JOIN node_traffic_totals t ON t.user_name=u.name WHERE NOT u.deleted ORDER BY u.name LIMIT $1`, maxUsers+1)
+	rows, err := tx.Query(ctx, `SELECT u.name,u.enabled,COALESCE(t.upload_bytes,0),COALESCE(t.download_bytes,0),t.last_activity_at,COALESCE(t.hysteria2_upload_bytes,0),COALESCE(t.hysteria2_download_bytes,0) FROM node_users u LEFT JOIN node_traffic_totals t ON t.user_name=u.name WHERE NOT u.deleted ORDER BY u.name LIMIT $1`, maxUsers+1)
 	if err != nil {
 		return traffic.Totals{}, node.ErrUnavailable
 	}
 	for rows.Next() {
 		var user traffic.UserTotal
-		if err = rows.Scan(&user.Name, &user.Enabled, &user.UploadBytes, &user.DownloadBytes, &user.LastActivityAt); err != nil {
+		var hy traffic.Hysteria2Total
+		if err = rows.Scan(&user.Name, &user.Enabled, &user.UploadBytes, &user.DownloadBytes, &user.LastActivityAt, &hy.UploadBytes, &hy.DownloadBytes); err != nil {
 			rows.Close()
 			return traffic.Totals{}, node.ErrUnavailable
+		}
+		if result.Hysteria2Generation != "" || result.Hysteria2Disabled {
+			user.Hysteria2 = &hy
 		}
 		result.Users = append(result.Users, user)
 	}

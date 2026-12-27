@@ -5,6 +5,7 @@ import "time"
 const liveMaxAge = 5 * PollInterval
 
 type liveObservation struct {
+	generation string
 	epoch      string
 	sequence   int64
 	observedAt time.Time
@@ -15,9 +16,9 @@ type liveObservation struct {
 // Rates use only consecutive, committed observations. Cumulative bytes from an
 // older newly visible connection belong to an unknown window, not this interval.
 func observeLive(current, previous *CommittedObservation) *liveObservation {
-	live := &liveObservation{epoch: current.AccountingEpoch, sequence: current.AccountingSequence, observedAt: current.ObservedAt, users: map[string]Live{}}
+	live := &liveObservation{generation: current.Generation, epoch: current.AccountingEpoch, sequence: current.Sequence, observedAt: current.ObservedAt, users: map[string]Live{}}
 	elapsed := time.Duration(0)
-	if previous != nil && current.Generation == previous.Generation && current.AccountingEpoch == previous.AccountingEpoch && current.AccountingSequence == previous.AccountingSequence+1 {
+	if previous != nil && current.Generation == previous.Generation && current.AccountingEpoch == previous.AccountingEpoch && current.Sequence == previous.Sequence+1 {
 		elapsed = current.ObservedAt.Sub(previous.ObservedAt)
 	}
 	live.idleRates = elapsed > 0 && elapsed <= liveMaxAge
@@ -124,11 +125,19 @@ func cloneTotals(totals Totals) Totals {
 		value := *totals.ObservedAt
 		totals.ObservedAt = &value
 	}
+	if totals.Hysteria2ObservedAt != nil {
+		value := *totals.Hysteria2ObservedAt
+		totals.Hysteria2ObservedAt = &value
+	}
 	totals.Users = append([]UserTotal{}, totals.Users...)
 	for i := range totals.Users {
 		if activity := totals.Users[i].LastActivityAt; activity != nil {
 			value := *activity
 			totals.Users[i].LastActivityAt = &value
+		}
+		if hy := totals.Users[i].Hysteria2; hy != nil {
+			copy := *hy
+			totals.Users[i].Hysteria2 = &copy
 		}
 		totals.Users[i].Live = cloneLive(totals.Users[i].Live)
 	}

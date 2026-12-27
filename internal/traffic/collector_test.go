@@ -42,6 +42,8 @@ func (s *memoryStore) ApplyTraffic(_ context.Context, sample Snapshot) (*Committ
 	}
 	sample.ObservedAt = sample.ObservedAt.Add(s.observationOffset)
 	s.sequence = sample.Sequence
+	s.committed.VLESSGeneration = sample.Generation
+	s.committed.VLESSSequence = sample.Sequence
 	s.committed.ObservedAt = &sample.ObservedAt
 	s.committed.AccountingSequence++
 	users := make([]string, 0, len(s.committed.Users))
@@ -156,5 +158,57 @@ func TestNewCoreGetsDistinctGeneration(t *testing.T) {
 	b, _ := NewCollector(nil, nil)
 	if a.generation == b.generation || len(a.generation) != 32 {
 		t.Fatal("generation is not unique")
+	}
+}
+
+type changingSource struct {
+	generation string
+	swap       bool
+}
+
+func (s *changingSource) TrafficGeneration() string { return s.generation }
+func (s *changingSource) Traffic(context.Context) ([]Connection, error) {
+	if s.swap {
+		s.generation = "replacement"
+		s.swap = false
+	}
+	return []Connection{{ID: "one", User: "alice", Upload: 12}}, nil
+}
+
+func TestCollectorFencesReplacement(t *testing.T) {
+	src := &changingSource{generation: "first"}
+	db := &memoryStore{committed: Totals{Users: []UserTotal{{Name: "alice"}}}}
+	c, err := NewCollector(src, db)
+	if err != nil {
+		t.Fatal(err)
+	}
+	c.step(t.Context())
+	src.swap = true
+	c.step(t.Context())
+	if len(db.samples) != 1 || db.samples[0].Generation != "first" {
+		t.Fatal("cross-generation observation committed")
+	}
+	c.step(t.Context())
+	if len(db.samples) != 2 || db.samples[1].Generation != "replacement" || c.ExportSnapshot().Users[0].Live.UploadBytesPerSecond != nil {
+		t.Fatal("replacement reused old rate or checkpoint")
+	}
+}
+
+func TestDisabledHysteria2History(t *testing.T) {
+	db := &memoryStore{committed: Totals{Hysteria2Disabled: true, Users: []UserTotal{{Name: "alice", Hysteria2: &Hysteria2Total{UploadBytes: 20, DownloadBytes: 30}}}}}
+	c, err := NewCollector(sourceFunc(func(context.Context) ([]Connection, error) { return nil, nil }), db)
+	if err != nil {
+		t.Fatal(err)
+	}
+	online := Hysteria2Online{}
+	c.WithHysteria2(func() Hysteria2Online { return online })
+	view, err := c.View(t.Context())
+	if err != nil || view.Users[0].Hysteria2 != nil {
+		t.Fatal("unconfirmed disable invented zero sessions")
+	}
+	online.Disabled = true
+	view, err = c.View(t.Context())
+	if err != nil || view.Users[0].Hysteria2 == nil || *view.Users[0].Hysteria2 != (Hysteria2Total{UploadBytes: 20, DownloadBytes: 30}) {
+		t.Fatal("disabled subtotal missing")
 	}
 }

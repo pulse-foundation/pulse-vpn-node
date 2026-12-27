@@ -1,18 +1,25 @@
 # Pinned runtime dependencies
 
-The local image combines an independent Go agent with an unchanged Mihomo executable.
+The local image combines an independent Go agent with unchanged Mihomo and Hysteria 2 executables.
 No core code is embedded or copied into the agent module. Dockerfile pins all input images by digest.
 
 | Component | Version / source |
 | --- | --- |
 | Go toolchain | 1.27.5, from the pinned `golang:1.27-bookworm` image |
 | Mihomo | [v1.19.35 source](https://github.com/MetaCubeX/mihomo/tree/v1.19.35), binary from the pinned `metacubex/mihomo:v1.19.35` image |
+| Hysteria 2 | [v2.14.1 source](https://github.com/apernet/hysteria/tree/app/v2.14.1), binaries from the [official release](https://github.com/apernet/hysteria/releases/tag/app%2Fv2.14.1) |
 | Runtime base | Pinned `alpine:3.25` image (3.25.1) |
 
 Mihomo's source archive for this version is available at
 [v1.19.35 archive](https://github.com/MetaCubeX/mihomo/archive/refs/tags/v1.19.35.tar.gz).
 Its upstream license and notices remain applicable; see its
 [LICENSE](https://github.com/MetaCubeX/mihomo/blob/v1.19.35/LICENSE).
+Hysteria 2 uses the [MIT license](https://github.com/apernet/hysteria/blob/app/v2.14.1/LICENSE.md).
+The image includes that license and verifies each official Linux binary by SHA-256 during the build.
+
+- amd64 `365d2ad2c8c3c5318930ed85f9ed2c204154af4159da327d44253f66fc200115`
+- arm64 `01dc94b66fbe0b59e8ccfcc9884bf86436f705aa85d5ad91b41e4392edc2ac18`
+
 The Go toolchain and standard library retain their [Go license](https://go.dev/LICENSE).
 Alpine packages retain their respective licenses. The agent is GPLv3; see `LICENSE` in this directory.
 
@@ -53,7 +60,7 @@ are reviewed, never automatically merged or deployed. Keep the server/client Mih
 and update the corresponding source/license references after compatibility tests.
 
 The shared verification workflow runs pinned govulncheck against the agent source and Trivy against
-the exact tested node image (including the Mihomo binary) and the PostgreSQL image from Compose.
+the exact tested node image (including both core binaries) and the PostgreSQL image from Compose.
 The unfiltered JSON inventories and readable High/Critical reports are saved as
 `security-reports-amd64` and `security-reports-arm64` artifacts for 30 days, including failed runs.
 High/Critical counts appear in the job summary and workflow warnings.
@@ -63,7 +70,7 @@ Trivy's native `--pkg-types os --ignore-unfixed` filters only for the gate. The 
 not filtered. Scanner, registry, database and report failures remain fatal before image upload.
 The agent's source and transitive dependencies remain protected by mandatory govulncheck.
 
-Findings inside ready-made upstream binaries (Mihomo) and unfixed OS advisories are review
+Findings inside ready-made upstream binaries (Mihomo and Hysteria 2) and unfixed OS advisories are review
 items, not automatic release blockers. The ready-made PostgreSQL service image is fully scanned
 in advisory mode, including OS findings: a fixed distro package does not mean a compatible
 updated vendor image has been published. The workflow explicitly selects `built-image` for

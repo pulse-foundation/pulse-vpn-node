@@ -31,6 +31,10 @@ func (m *UserManager) ConnectionView(ctx context.Context) (ConnectionView, error
 		m.mu.RLock()
 		stable := version == m.verifiedVersion
 		applied, verified := m.status.AppliedRevision, m.verified
+		if !m.currentGeneration() {
+			applied = 0
+			verified = nil
+		}
 		m.mu.RUnlock()
 		if stable {
 			desired, err := DescribeConnection(snapshot.Connection)

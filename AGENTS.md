@@ -1,7 +1,7 @@
 # Pulse VPN Node Agent Instructions
 
 This is the public GPLv3 server component for Pulse VPN. The current implementation is a Go
-agent with VLESS + REALITY, PostgreSQL-backed live users/traffic and buffered telemetry. A documented future
+agent with VLESS + REALITY, optional Hysteria 2, PostgreSQL-backed live users/traffic and buffered telemetry. A documented future
 directory or command is not evidence of implementation.
 Follow the checkout and current user request. Keep documentation-only work free of application code.
 
@@ -9,9 +9,10 @@ Follow the checkout and current user request. Keep documentation-only work free 
 
 - Use Go for the agent and an unmodified, version-pinned Mihomo child process for VLESS + REALITY.
   The lifecycle depends on `node.Core` / `node.Runtime`; select concrete adapters in `internal/app/wiring.go`.
-  Keep core-specific configuration and controller details in the adapter. Mihomo is the only implemented
-  adapter; adding alternative cores or changing protocols requires explicit scope and compatibility tests.
-- The deployment baseline is one agent + Mihomo container and a separate PostgreSQL Compose service.
+  Keep core-specific configuration and controller details in the adapter. The managed Hysteria 2 adapter owns the pinned official child,
+  HTTP Auth and statistics. It shares access policy with Mihomo but has its own lifecycle.
+  Additional protocols require explicit scope and compatibility tests.
+- The deployment baseline is one agent + Mihomo + optional Hysteria 2 container and a separate PostgreSQL Compose service.
   Root `compose.yaml` launches the full node with migrations; `compose.dev.yaml` contains development
   differences. Keep disposable test peers in `tests/integration/compose.yaml`, inheriting the main
   runtime services. Do not reintroduce per-feature deployment overlays or duplicate the runtime stack.
@@ -26,8 +27,8 @@ Follow the checkout and current user request. Keep documentation-only work free 
   Durable VPN traffic totals/checkpoints remain local; they are distinct from monitoring history.
 - A change to one user's access must not routinely restart the core or disconnect other users.
 - Follow [connection rules](docs/connections-and-access.md): one logical VLESS connection per Node
-  with one active transport (RAW or XHTTP) for all accesses. Keep one credential and accounting identity
-  per access. Reject arbitrary core settings, per-user transports and implicit transport changes.
+  with one active transport (RAW or XHTTP) for all accesses. Keep one stable accounting identity per access. Hysteria 2 uses an
+  independent password and one optional UDP listener per managed node. Reject arbitrary core settings, per-user transports and implicit transport changes.
 - A local change does not authorize production deployment, probing live VPSs, or publishing releases.
 
 ## Read only the relevant guidance
@@ -38,6 +39,7 @@ Follow the checkout and current user request. Keep documentation-only work free 
 - Read [Go conventions](docs/go-conventions.md) before Go, test, dependency, or CI changes.
 - Use [node-mihomo-runtime](.agents/skills/node-mihomo-runtime/SKILL.md) for config application,
   child supervision, access revocation, Docker packaging, or core compatibility testing.
+  For Hysteria 2 also read [its runtime contract](docs/hysteria2.md).
 - Use [node-storage-traffic](.agents/skills/node-storage-traffic/SKILL.md) for PostgreSQL,
   migrations, desired-state transactions, traffic collection, or restart recovery.
 
@@ -71,14 +73,14 @@ standard Go guidance lives in the conventions document rather than a duplicate g
   for monitoring. Document minimal host visibility and ICMP permissions in deployment configuration.
 - Outbound probes do not prove inbound reachability or end-to-end VPN health. Keep external checks
   in Pulse or a separate probe location; telemetry failures must not stop the serving VPN core.
-- Never log complete configurations, bearer tokens, VLESS credentials, private keys, DB passwords,
+- Never log complete configurations, bearer tokens, VPN credentials, private keys, DB passwords,
   or unfiltered child output. Use synthetic credentials in tests and redact diagnostic errors.
 - Protect `/api/v1` with node authentication. Default management access to host loopback through
-  SSH forwarding; keep the Mihomo controller and PostgreSQL private. Avoid Docker socket mounts.
+  SSH forwarding; keep both core controllers, HTTP Auth and PostgreSQL private. Avoid Docker socket mounts.
 - Add reviewed, versioned SQL migrations. Do not rewrite released migrations or use automatic
   schema synchronization in production.
 - Pin build/release inputs. Preserve dependency licenses and the corresponding-source information
-  for distributed Mihomo binaries; public agent code does not relicense its dependencies.
+  for distributed core binaries; public agent code does not relicense its dependencies.
 - Test changed behavior and failure recovery. Do not claim Go tests, builds, or runtime checks
   passed when only documentation was validated. Do not add application tests for wording edits.
 

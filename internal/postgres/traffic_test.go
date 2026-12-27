@@ -375,13 +375,13 @@ func TestTrafficMigrationUpgradePreservesUsers(t *testing.T) {
 	}
 	assertTraffic(t, s, 0, 0, 0, 0)
 	var newest int
-	if err = s.pool.QueryRow(ctx, "SELECT max(version) FROM node_schema_migrations").Scan(&newest); err != nil || newest != 9 {
+	if err = s.pool.QueryRow(ctx, "SELECT max(version) FROM node_schema_migrations").Scan(&newest); err != nil || newest != 10 {
 		t.Fatalf("migration version %d %v", newest, err)
 	}
 }
 
 func TestMigrationRejectsUnknownAndGappedHistory(t *testing.T) {
-	for _, version := range []int{10, 0} {
+	for _, version := range []int{11, 0} {
 		t.Run(string(rune('0'+version)), func(t *testing.T) {
 			s, _ := testStore(t)
 			ctx := context.Background()

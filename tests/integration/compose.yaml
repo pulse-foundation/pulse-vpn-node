@@ -65,6 +65,8 @@ services:
     networks: [back]
 
   node:
+    mem_limit: 256m
+    pids_limit: 128
     image: pulse-vpn-node:integration-test
     build:
       context: .
@@ -112,6 +114,27 @@ services:
   xhttp-rotated:
     <<: *client
     command: [-d, /tmp/client, -f, /fixtures/xhttp-rotated.json]
+  hy-first:
+    <<: *client
+    command: [-d, /tmp/client, -f, /fixtures/hy-first.json]
+  hy-second:
+    <<: *client
+    command: [-d, /tmp/client, -f, /fixtures/hy-second.json]
+  hy-idle:
+    <<: *client
+    command: [-d, /tmp/client, -f, /fixtures/hy-idle.json]
+  hy-db:
+    <<: *client
+    command: [-d, /tmp/client, -f, /fixtures/hy-db.json]
+  hy-other:
+    <<: *client
+    command: [-d, /tmp/client, -f, /fixtures/hy-other.json]
+  hy-new:
+    <<: *client
+    command: [-d, /tmp/client, -f, /fixtures/hy-new.json]
+  hy-wrong:
+    <<: *client
+    command: [-d, /tmp/client, -f, /fixtures/hy-wrong.json]
   bad-key:
     <<: *client
     command: [-d, /tmp/client, -f, /fixtures/bad-key.json]

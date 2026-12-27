@@ -27,6 +27,8 @@ var cases = []struct{ name, project string }{
 	{"Init", "pulse-vpn-node-init-test"},
 	{"InitIdle", "pulse-vpn-node-idle-init-test"},
 	{"Postgres", "pulse-vpn-node-storage-test"},
+	{"LegacyPort", "pulse-vpn-node-legacy-port-test"},
+	{"Hysteria2", "pulse-vpn-node-hysteria2-test"},
 	{"Lifecycle", "pulse-vpn-node-smoke"},
 	{"Transport", "pulse-vpn-node-transport-test"},
 	{"XHTTPCreate", "pulse-vpn-node-xhttp-create-test"},
@@ -191,6 +193,8 @@ func (s *suite) prepare(t *testing.T) {
 	need(t, identity.Version == *buildVersion && identity.Commit == *buildCommit, "verified image build identity mismatch")
 	platform := s.docker(t, "image", "inspect", nodeImage, "--format", "{{.Architecture}}")
 	need(t, identity.Architecture == platform, "binary/image architecture mismatch")
+	hy := s.docker(t, "run", "--rm", "--network", "none", "--read-only", "--entrypoint", "/usr/local/bin/hysteria", nodeImage, "version")
+	need(t, strings.Contains(hy, "Version:\tv2.14.1\n") && strings.Contains(hy, "Architecture:\t"+platform), "Hysteria binary version or platform mismatch")
 	s.imageID, s.prepared = s.image(t), true
 }
 func (s *suite) start(t *testing.T, project string) *lab {

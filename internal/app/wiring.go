@@ -29,7 +29,9 @@ func Run(ctx context.Context, cfg config.Config) error {
 	if err != nil {
 		return err
 	}
-	return runWithHysteria2(ctx, cfg, adapter, store, hysteria2.New("/usr/local/bin/hysteria", cfg.RuntimeDir, store))
+	return runWithHysteria2(ctx, cfg, adapter, store, func(reserved []int) optionalRuntime {
+		return hysteria2.New("/usr/local/bin/hysteria", cfg.RuntimeDir, store, reserved)
+	})
 }
 
 func Migrate(ctx context.Context, cfg config.Config) error {

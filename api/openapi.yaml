@@ -751,11 +751,16 @@ components:
           enum: [starting, collecting, degraded]
         stale:
           type: boolean
-          description: No committed observation, observation older than ten seconds, or observation in the future
+          description: No committed Mihomo observation, observation older than ten seconds, or observation in the future
         observedAt:
           type: string
           format: date-time
           nullable: true
+          description: Latest committed sample time across the two current generations
+        hysteria2ObservedAt:
+          type: string
+          format: date-time
+          description: Fresh Hysteria 2 observation time when reporting active-source session counts
         error:
           type: string
           description: Sanitized collection failure

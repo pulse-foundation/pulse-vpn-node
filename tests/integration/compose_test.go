@@ -90,7 +90,7 @@ func checkNode(t *testing.T, m composeModel) {
 	}
 	need(t, persistent, "database volume missing")
 	for _, p := range node.Ports {
-		need(t, p.Target != 19090 && p.Target != 19091 && p.Target != 19092, "core controller must stay private")
+		need(t, p.Target < 19090 || p.Target > 19094, "core controller must stay private")
 	}
 }
 func (s *suite) checkCompose(t *testing.T) {

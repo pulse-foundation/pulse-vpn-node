@@ -114,3 +114,47 @@ func TestTrafficBetweenOnlinePolls(t *testing.T) {
 		t.Fatal("revocation included a closed ID or omitted a live or pending admission")
 	}
 }
+
+func TestStopFlushesPendingAndFinalTraffic(t *testing.T) {
+	var reads atomic.Int32
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/online":
+			fmt.Fprint(w, `{"live":1}`)
+		case "/traffic":
+			if reads.Add(1) == 1 {
+				fmt.Fprint(w, `{"live":{"tx":12,"rx":6}}`)
+				return
+			}
+			fmt.Fprint(w, `{"live":{"tx":8,"rx":4}}`)
+		}
+	}))
+	defer server.Close()
+	store := &batchStore{}
+	c := &collector{registry: &registry{sessions: map[string]*session{"live": {name: "alice"}}}, store: store, stats: stats{client: server.Client(), address: strings.TrimPrefix(server.URL, "http://")}, generation: "test", publish: func(traffic.Hysteria2Online) {}}
+	if c.poll(t.Context()) == nil {
+		t.Fatal("expected uncertain first commit")
+	}
+	stopped := make(chan struct{})
+	close(stopped)
+	p := &process{collector: c, done: make(chan struct{}), cancel: func() {}, collected: stopped}
+	p.stop(t.Context())
+	if reads.Load() != 2 || len(store.batches) != 3 || store.batches[0].Sequence != 1 || store.batches[1].Sequence != 1 || store.batches[2].Sequence != 2 || store.batches[1].Users["alice"].UploadBytes != 12 || store.batches[2].Users["alice"].UploadBytes != 8 {
+		t.Fatal("missing or repeated shutdown batch")
+	}
+}
+
+func TestLoopbackPortsAvoidDesiredVLESS(t *testing.T) {
+	for _, port := range []int{19091, 19092, 19093, 19094} {
+		r := New("", "", nil, []int{19090, 19093})
+		auth, stats := r.addresses(port)
+		if auth == "" || stats == "" || auth == stats {
+			t.Fatal("missing separate HY2 ports")
+		}
+		for _, address := range []string{auth, stats} {
+			if address == fmt.Sprintf("127.0.0.1:%d", port) || address == "127.0.0.1:19093" {
+				t.Fatal("conflicting loopback port")
+			}
+		}
+	}
+}

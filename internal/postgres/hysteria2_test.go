@@ -24,6 +24,7 @@ func TestHysteria2MigrationProvisionAndRestore(t *testing.T) {
 	if err != nil {
 		t.Fatal("missing test settings")
 	}
+	v.Port = 19092 // Valid before schema 10 and still usable with HY2.
 	raw, _ := encodeConnection(v)
 	_, err = s.pool.Exec(ctx, `UPDATE node_user_state SET initialized=true,connection_initialized=true,revision=1,vless_connection=$1`, raw)
 	if err != nil {
@@ -38,7 +39,7 @@ func TestHysteria2MigrationProvisionAndRestore(t *testing.T) {
 		t.Fatal("upgrade failed")
 	}
 	snap, err := s.Snapshot(ctx)
-	if err != nil || snap.Hysteria2 != nil || len(snap.Users) != 1 || snap.Users[0].Hysteria2PasswordHash != "" {
+	if err != nil || snap.Connection.Port != 19092 || snap.Hysteria2 != nil || len(snap.Users) != 1 || snap.Users[0].Hysteria2PasswordHash != "" {
 		t.Fatal("upgrade modified intent")
 	}
 	c := node.Hysteria2Change{Key: "enable", ExpectedRevision: 1, Enabled: true, IP: "192.0.2.1", Credentials: []node.Hysteria2Credential{{Name: "alice", UUID: testUUID, Password: hySecret(1)}, {Name: "missing", UUID: testUUID, Password: hySecret(2)}}}
@@ -84,7 +85,7 @@ func TestHysteria2MigrationProvisionAndRestore(t *testing.T) {
 			t.Fatal("restore failed")
 		}
 		state, err := target.Snapshot(ctx)
-		if err != nil || state.Hysteria2 == nil || state.Hysteria2.Enabled != enabled || state.Users[0].Hysteria2PasswordHash != hash {
+		if err != nil || state.Connection.Port != 19092 || state.Hysteria2 == nil || state.Hysteria2.Enabled != enabled || state.Users[0].Hysteria2PasswordHash != hash {
 			t.Fatal("restored state mismatch")
 		}
 		totals, err := target.TrafficTotals(ctx)

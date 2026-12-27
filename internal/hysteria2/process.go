@@ -23,8 +23,6 @@ import (
 )
 
 const Version = "v2.14.1"
-const authAddress = "127.0.0.1:19091"
-const statsAddress = "127.0.0.1:19092"
 const udpPort = 8443
 
 var errProcess = errors.New("Hysteria 2 unavailable")
@@ -57,7 +55,7 @@ func (p *process) renew(now time.Time) error {
 	return nil
 }
 
-func (p *process) configuration() ([]byte, error) {
+func (p *process) configuration(authAddress string) ([]byte, error) {
 	path := filepath.Join(p.dir, "tls.pem")
 	return json.Marshal(map[string]any{
 		"listen":       ":" + strconv.Itoa(udpPort),
@@ -67,7 +65,11 @@ func (p *process) configuration() ([]byte, error) {
 	})
 }
 
-func (r *Runtime) start(ctx context.Context, settings node.Hysteria2Settings) (*process, error) {
+func (r *Runtime) start(ctx context.Context, settings node.Hysteria2Settings, vlessPort int) (*process, error) {
+	authAddress, statsAddress := r.addresses(vlessPort)
+	if statsAddress == "" {
+		return nil, errProcess
+	}
 	if os.MkdirAll(r.directory, 0700) != nil {
 		return nil, errProcess
 	}
@@ -101,7 +103,7 @@ func (r *Runtime) start(ctx context.Context, settings node.Hysteria2Settings) (*
 		Transport:     &http.Transport{DisableKeepAlives: true},
 		CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse },
 	}}
-	config, err := p.configuration()
+	config, err := p.configuration(authAddress)
 	if err != nil || os.WriteFile(filepath.Join(dir, "server.json"), config, 0600) != nil {
 		return nil, errProcess
 	}
@@ -185,7 +187,7 @@ func (p *process) stop(ctx context.Context) {
 		select {
 		case <-p.done:
 		default:
-			if p.collector.poll(final) != nil {
+			if p.collector.finish(final) != nil {
 				slog.Warn("Hysteria 2 final traffic sample unavailable")
 			}
 		}

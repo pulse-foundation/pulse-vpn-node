@@ -27,6 +27,7 @@ var cases = []struct{ name, project string }{
 	{"Init", "pulse-vpn-node-init-test"},
 	{"InitIdle", "pulse-vpn-node-idle-init-test"},
 	{"Postgres", "pulse-vpn-node-storage-test"},
+	{"LegacyPort", "pulse-vpn-node-legacy-port-test"},
 	{"Hysteria2", "pulse-vpn-node-hysteria2-test"},
 	{"Lifecycle", "pulse-vpn-node-smoke"},
 	{"Transport", "pulse-vpn-node-transport-test"},

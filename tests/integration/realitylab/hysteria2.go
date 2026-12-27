@@ -447,3 +447,20 @@ func hyMihomoCrash() error {
 	fmt.Println("PASS: Mihomo crash retained HY2 TCP/UDP and API, rejected stale VLESS and counted only new traffic")
 	return nil
 }
+
+func hyLegacyPort() error {
+	snap, err := userSnapshot()
+	if err != nil {
+		return err
+	}
+	if err = awaitRevision(snap.Revision); err != nil {
+		return err
+	}
+	if err = setTransport(xhttp); err != nil {
+		return errors.New("legacy VLESS port rejected during conversion")
+	}
+	if err = setTransport(node.TransportInput{Type: "raw"}); err != nil {
+		return err
+	}
+	return hySetup()
+}

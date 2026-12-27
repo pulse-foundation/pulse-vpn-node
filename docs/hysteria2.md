@@ -14,8 +14,8 @@ for IPv4 or `[::]:443:8443/udp` for IPv6. Allow this UDP port in the host and pr
 firewalls. Provision 256 MiB and 128 PIDs for the node
 (`PULSE_NODE_MEMORY_LIMIT=256m`, `PULSE_NODE_PIDS_LIMIT=128` in the supplied Compose).
 The container may need recreation, interrupting VLESS. Keep the management API, PostgreSQL,
-Mihomo controller, HTTP Auth and statistics private. TCP 19091 and 19092 are reserved for
-the two Hysteria 2 loopback services.
+Mihomo controller, HTTP Auth and statistics private. The two Hysteria 2 loopback services use distinct TCP ports from 19091–19094,
+skipping the management, controller and desired VLESS ports.
 
 Use the authenticated management API over the existing SSH tunnel. Check
 `capabilities.hysteria2Version: 1` on `GET /api/v1/status`. When the optional service is

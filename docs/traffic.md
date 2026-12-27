@@ -48,8 +48,10 @@ Upload means client to destination; download means destination to client. These 
 TCP/UDP bytes, not VPS interface traffic or a billable wire-byte total. The direction comes
 from the pinned [Mihomo trackers](https://github.com/MetaCubeX/mihomo/blob/v1.19.35/tunnel/statistic/tracker.go).
 
-`observedAt` identifies the last successfully persisted Mihomo sample; `null` means no sample for the current
-core generation. `state` is `starting`, `collecting` or `degraded`. A failed poll/commit reports a generic
+`observedAt` is the latest persisted sample time across the two current generations. It is
+`null` before either source has a sample. `hysteria2ObservedAt` accompanies fresh Hysteria 2
+session counts and is omitted for disabled or unavailable observations. `state` and `stale`
+describe Mihomo independently of Hysteria 2. `state` is `starting`, `collecting` or `degraded`. A failed poll/commit reports a generic
 error without refreshing the observation time. `stale` becomes true if there is no saved sample or it
 is older than ten seconds or in the future. Recent saved data can remain non-stale while the collector reports degraded.
 An unavailable database or unconfigured accounting returns HTTP 503, not zeros. Core readiness remains

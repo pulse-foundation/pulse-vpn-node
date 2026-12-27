@@ -120,6 +120,17 @@ func (c *collector) poll(ctx context.Context) error {
 	return nil
 }
 
+// A retry only commits the previous destructive read. Once acknowledged,
+// drain the counters accumulated since then within the same shutdown budget.
+func (c *collector) finish(ctx context.Context) error {
+	if c.pending != nil {
+		if err := c.poll(ctx); err != nil {
+			return err
+		}
+	}
+	return c.poll(ctx)
+}
+
 func (r *registry) attribute(observed time.Time, online map[string]int, values map[string]counters, users map[string]traffic.Hysteria2Total) {
 	r.mu.Lock()
 	defer r.mu.Unlock()

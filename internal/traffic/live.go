@@ -125,6 +125,10 @@ func cloneTotals(totals Totals) Totals {
 		value := *totals.ObservedAt
 		totals.ObservedAt = &value
 	}
+	if totals.Hysteria2ObservedAt != nil {
+		value := *totals.Hysteria2ObservedAt
+		totals.Hysteria2ObservedAt = &value
+	}
 	totals.Users = append([]UserTotal{}, totals.Users...)
 	for i := range totals.Users {
 		if activity := totals.Users[i].LastActivityAt; activity != nil {

@@ -5,6 +5,8 @@ package hysteria2
 import (
 	"context"
 	"log/slog"
+	"slices"
+	"strconv"
 	"sync"
 	"time"
 
@@ -20,6 +22,7 @@ type store interface {
 type Runtime struct {
 	binary, directory string
 	store             store
+	reserved          []int
 	child             *process
 	failures          int
 	mu                sync.RWMutex
@@ -28,11 +31,26 @@ type Runtime struct {
 	online            traffic.Hysteria2Online
 }
 
-func New(binary, directory string, store store) *Runtime {
-	return &Runtime{binary: binary, directory: directory, store: store}
+func New(binary, directory string, store store, reserved []int) *Runtime {
+	return &Runtime{binary: binary, directory: directory, store: store, reserved: slices.Clone(reserved)}
 }
 
-func (r *Runtime) ReservedPorts() []int { return []int{19091, 19092} }
+// Pick distinct loopback ports from the deployment layout, including the
+// desired VLESS port even when its process has not yet bound the socket.
+func (r *Runtime) addresses(vlessPort int) (string, string) {
+	var auth string
+	for port := 19091; port <= 19094; port++ {
+		if port == vlessPort || slices.Contains(r.reserved, port) {
+			continue
+		}
+		address := "127.0.0.1:" + strconv.Itoa(port)
+		if auth != "" {
+			return auth, address
+		}
+		auth = address
+	}
+	return "", ""
+}
 
 func (r *Runtime) Ready() (int64, string) {
 	r.mu.RLock()
@@ -91,7 +109,10 @@ func (r *Runtime) Reconcile(ctx context.Context, snapshot node.UserSnapshot) err
 		if snapshot.Revision == 0 {
 			return errProcess
 		}
-		child, err := r.start(ctx, *settings)
+		if snapshot.Connection == nil {
+			return errProcess
+		}
+		child, err := r.start(ctx, *settings, snapshot.Connection.Port)
 		if err != nil {
 			return err
 		}

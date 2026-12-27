@@ -24,6 +24,8 @@ func TestNode(t *testing.T) {
 			case "Postgres":
 				l.up(t, "database")
 				l.compose(t, "run", "--rm", "--no-deps", "postgres-check")
+			case "LegacyPort":
+				l.legacyPort(t)
 			case "Hysteria2":
 				l.hysteria2(t)
 			case "Lifecycle":

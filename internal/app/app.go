@@ -25,11 +25,10 @@ func runManaged(ctx context.Context, cfg config.Config, adapter node.Core, store
 
 type optionalRuntime interface {
 	node.Hysteria2Runtime
-	ReservedPorts() []int
 	Online() traffic.Hysteria2Online
 }
 
-func runWithHysteria2(ctx context.Context, cfg config.Config, adapter node.Core, store node.UserStore, hy optionalRuntime) error {
+func runWithHysteria2(ctx context.Context, cfg config.Config, adapter node.Core, store node.UserStore, newHY func([]int) optionalRuntime) error {
 	agentStart := time.Now()
 	// Direct embedding callers may omit telemetry configuration; environment-based
 	// startup has already loaded and validated the explicit settings file.
@@ -80,12 +79,13 @@ func runWithHysteria2(ctx context.Context, cfg config.Config, adapter node.Core,
 	}
 	var manager *node.UserManager
 	var collector *traffic.Collector
+	var hy optionalRuntime
 	if store != nil {
 		ports := []int{listener.Addr().(*net.TCPAddr).Port}
-		if hy != nil {
-			ports = append(ports, hy.ReservedPorts()...)
-		}
 		if managed != nil {
+			if newHY != nil {
+				hy = newHY(append(ports, managed.ReservedPorts()...))
+			}
 			manager = node.NewManagedUserManager(store, managed, ports...)
 		} else {
 			users, ok := core.(node.UserRuntime)

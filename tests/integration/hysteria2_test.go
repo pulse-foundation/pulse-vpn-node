@@ -44,3 +44,13 @@ func (l *lab) hysteria2(t *testing.T) {
 	r := l.run(10*time.Second, l.args("exec", "-T", "node", "pidof", "hysteria")...)
 	need(t, r.err != nil && strings.TrimSpace(r.stdout) == "", "HY2 remains after disable")
 }
+
+func (l *lab) legacyPort(t *testing.T) {
+	l.up(t, "database", "target")
+	l.compose(t, "run", "--rm", "--no-deps", "-T", "--entrypoint", "/bin/sh", "configure", "-c", `sed -i 's/"port":8443/"port":19091/' /fixtures/server.json /fixtures/client.json`)
+	l.compose(t, "run", "--rm", "--no-deps", "migrate")
+	l.compose(t, "up", "--no-deps", "-d", "--wait", "node", "client")
+	l.managedProbe(t, "hy-legacy-port", true)
+	l.restart(t)
+	l.managedProbe(t, "probe", false)
+}

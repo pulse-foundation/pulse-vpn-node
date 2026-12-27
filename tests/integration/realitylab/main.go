@@ -36,6 +36,8 @@ func main() {
 		err = managedConfigure(xhttp)
 	case "transport-probe":
 		err = probeXHTTP()
+	case "hy-legacy-port":
+		err = hyLegacyPort()
 	case "hy-setup":
 		err = hySetup()
 	case "hy-mihomo-crash":

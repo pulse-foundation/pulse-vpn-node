@@ -102,7 +102,7 @@ type Totals struct {
 	Hysteria2Disabled   bool        `json:"-"`
 	Hysteria2Generation string      `json:"-"`
 	Hysteria2Sequence   int64       `json:"-"`
-	Hysteria2ObservedAt *time.Time  `json:"-"`
+	Hysteria2ObservedAt *time.Time  `json:"hysteria2ObservedAt,omitempty"`
 	VLESSGeneration     string      `json:"-"`
 	VLESSSequence       int64       `json:"-"`
 	AccountingEpoch     string      `json:"accountingEpoch"`

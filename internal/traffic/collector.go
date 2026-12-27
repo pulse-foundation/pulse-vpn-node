@@ -11,6 +11,7 @@ import (
 )
 
 type View struct {
+	vlessObservedAt *time.Time
 	Totals
 	Approximate         bool   `json:"approximate"`
 	PollIntervalSeconds int    `json:"pollIntervalSeconds"`
@@ -98,17 +99,21 @@ func (c *Collector) ExportSnapshot() *View {
 	}
 	copy := *c.exported
 	copy.Totals = cloneTotals(copy.Totals)
-	copy.Stale = observationStale(copy.ObservedAt)
+	copy.Stale = observationStale(copy.vlessObservedAt)
 	if source, ok := c.source.(interface{ TrafficGeneration() string }); ok && (source.TrafficGeneration() != copy.VLESSGeneration) {
 		copy.State = "degraded"
 		copy.Error = "traffic collection unavailable"
 	}
-	if copy.Stale || copy.State == "degraded" {
-		for i := range copy.Users {
+	hyExpired := copy.Hysteria2ObservedAt != nil && observationStale(copy.Hysteria2ObservedAt)
+	if hyExpired {
+		copy.Hysteria2ObservedAt = nil
+	}
+	for i := range copy.Users {
+		if copy.Stale || copy.State == "degraded" {
 			copy.Users[i].Live = nil
-			if copy.Stale && !copy.Hysteria2Disabled {
-				copy.Users[i].Hysteria2 = nil
-			}
+		}
+		if hyExpired {
+			copy.Users[i].Hysteria2 = nil
 		}
 	}
 
@@ -204,8 +209,15 @@ func (c *Collector) View(ctx context.Context) (View, error) {
 		}
 	}
 	c.mu.RUnlock()
-	view := View{Totals: totals, Approximate: true, PollIntervalSeconds: int(PollInterval / time.Second), State: state,
-		Stale: observationStale(totals.ObservedAt)}
+	vlessObservedAt := totals.ObservedAt
+	if hy := totals.Hysteria2ObservedAt; hy != nil && (vlessObservedAt == nil || hy.After(*vlessObservedAt)) {
+		totals.ObservedAt = hy
+	}
+	if !hyFresh || online.Disabled {
+		totals.Hysteria2ObservedAt = nil
+	}
+	view := View{Totals: totals, vlessObservedAt: vlessObservedAt, Approximate: true, PollIntervalSeconds: int(PollInterval / time.Second), State: state,
+		Stale: observationStale(vlessObservedAt)}
 	if state == "degraded" {
 		view.Error = "traffic collection unavailable"
 	}

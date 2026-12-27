@@ -140,15 +140,9 @@ func (m *UserManager) step(ctx context.Context) bool {
 			m.status.ApplyingRevision = snapshot.Revision
 			m.mu.Unlock()
 			applyCtx, cancel := context.WithTimeout(ctx, 20*time.Second)
-			err = m.applySnapshot(applyCtx, snapshot)
+			err = m.applySnapshot(applyCtx, snapshot, true)
 			cancel()
 			if err != nil {
-				if runtime, ok := m.runtime.(interface{ VerifiedConnection() *VLESS }); ok {
-					verified := runtime.VerifiedConnection()
-					m.mu.Lock()
-					m.verified = verified
-					m.mu.Unlock()
-				}
 				message = "user configuration application failed"
 				saveCtx, cancel := context.WithTimeout(ctx, 2*time.Second)
 				_ = m.store.RecordApply(saveCtx, snapshot.Revision, message)
@@ -156,10 +150,6 @@ func (m *UserManager) step(ctx context.Context) bool {
 			} else {
 				m.applied = snapshot
 				m.emergencyPending = false
-				m.mu.Lock()
-				m.verified = snapshot.Connection
-				m.status.AppliedRevision = snapshot.Revision
-				m.mu.Unlock()
 				m.recorded = false
 			}
 		}
@@ -183,7 +173,7 @@ func (m *UserManager) step(ctx context.Context) bool {
 	if due || m.emergencyPending {
 		m.cleanup = emergency
 		applyCtx, cancel := context.WithTimeout(ctx, 20*time.Second)
-		err := m.applySnapshot(applyCtx, emergency)
+		err := m.applySnapshot(applyCtx, emergency, false)
 		cancel()
 		m.emergencyPending = err != nil
 		if err != nil {
@@ -228,7 +218,7 @@ func (m *UserManager) recordApplied(ctx context.Context) bool {
 	return true
 }
 
-func (m *UserManager) applySnapshot(ctx context.Context, snapshot UserSnapshot) error {
+func (m *UserManager) applySnapshot(ctx context.Context, snapshot UserSnapshot, advanceRevision bool) error {
 	if !snapshot.Managed {
 		return m.runtime.ApplyUsers(ctx, snapshot.Active())
 	}
@@ -242,5 +232,22 @@ func (m *UserManager) applySnapshot(ctx context.Context, snapshot UserSnapshot) 
 		v.Users = snapshot.Active()
 		settings = &v
 	}
-	return runtime.ApplyState(ctx, settings)
+	err := runtime.ApplyState(ctx, settings)
+	verified := snapshot.Connection
+	if err != nil {
+		// A failed candidate may still leave a verified recovery topology.
+		reporter, ok := runtime.(interface{ VerifiedConnection() *VLESS })
+		if !ok {
+			return err
+		}
+		verified = reporter.VerifiedConnection()
+	}
+	m.mu.Lock()
+	m.verified = verified
+	// Emergency expiry changes local service without acknowledging SQL intent.
+	if err == nil && advanceRevision {
+		m.status.AppliedRevision = snapshot.Revision
+	}
+	m.mu.Unlock()
+	return err
 }

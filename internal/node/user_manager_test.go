@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"testing"
+	"time"
 )
 
 type memoryUsers struct {
@@ -191,5 +192,66 @@ func TestOneWriterPublishesOnlyVerifiedConnectionSnapshot(t *testing.T) {
 	public.Reality.ShortIDs[0] = "changed"
 	if m.Connection().Reality.ShortIDs[0] == "changed" {
 		t.Fatal("public read mutated applied state")
+	}
+}
+
+type managedExpiryStore struct{ memoryUsers }
+
+func (s *managedExpiryStore) InitializeManaged(ctx context.Context, _ *VLESS) (UserSnapshot, error) {
+	return s.Snapshot(ctx)
+}
+func (*managedExpiryStore) CreateConnection(context.Context, ConnectionChange) (Operation, error) {
+	return Operation{}, ErrUnavailable
+}
+func (*managedExpiryStore) ChangeXHTTP(context.Context, XHTTPChange) (Operation, error) {
+	return Operation{}, ErrUnavailable
+}
+
+type partialRuntime struct{ managedCore }
+
+func (c *partialRuntime) VerifiedConnection() *VLESS {
+	raw := *c.settings
+	raw.XHTTP = nil
+	return &raw
+}
+
+func TestEmergencyExpiryPublishesRecoveredEndpointsWithoutAdvancingRevision(t *testing.T) {
+	ctx := context.Background()
+	now := time.Now().UTC()
+	deadline := now.Add(time.Hour)
+	raw := validVLESS()
+	change := XHTTPChange{Enabled: true, ListenPort: 8444, Transport: XHTTPTransport{Type: XHTTPID, Mode: "auto", Path: "/test/"}}
+	settings, err := change.Settings(&raw)
+	if err != nil {
+		t.Fatal(err)
+	}
+	store := &managedExpiryStore{}
+	store.snapshot = UserSnapshot{Revision: 1, Managed: true, Connection: &raw, Users: []ManagedUser{{Name: "local", UUID: raw.Users[0].UUID, Enabled: true, ExpiresAt: &deadline}}}
+	core := &partialRuntime{}
+	manager := NewUserManager(store, core)
+	manager.now = func() time.Time { return now }
+	manager.step(ctx)
+	store.snapshot.Revision = 2
+	store.snapshot.Connection = settings
+	core.applyErr = errors.New("XHTTP port occupied")
+	manager.step(ctx)
+	view, err := manager.Endpoints(ctx)
+	if err != nil || view.VerifiedEndpoints == nil || len(*view.VerifiedEndpoints) != 1 || (*view.VerifiedEndpoints)[0].ID != RawID {
+		t.Fatal("missing verified RAW after partial recovery")
+	}
+	store.readErr = ErrUnavailable
+	core.applyErr = nil
+	manager.now = func() time.Time { return deadline }
+	manager.step(ctx)
+	if len(core.settings.Users) != 0 || core.states != 3 {
+		t.Fatal("offline expiry failed to withdraw the credential")
+	}
+	store.readErr = nil
+	view, err = manager.Endpoints(ctx)
+	if err != nil || view.VerifiedEndpoints == nil || len(*view.VerifiedEndpoints) != 2 || !(*view.VerifiedEndpoints)[1].Enabled || (*view.VerifiedEndpoints)[1].ID != XHTTPID {
+		t.Fatal("emergency application left stale verified endpoints")
+	}
+	if view.AppliedRevision != 1 || len(store.recorded) != 1 || store.recorded[0] != 1 {
+		t.Fatal("emergency application acknowledged a pending revision")
 	}
 }

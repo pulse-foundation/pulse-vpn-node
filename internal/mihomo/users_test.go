@@ -375,6 +375,69 @@ func TestApplyUsersRejectsInvalidUsersBeforeReload(t *testing.T) {
 	}
 }
 
+func TestXHTTPPartialReloadRecoversRAWWithCurrentUsers(t *testing.T) {
+	var calls atomic.Int32
+	p, vpn, _ := liveProcess(t, func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path == "/connections" {
+			w.Write([]byte(`{"connections":[]}`))
+			return
+		}
+		calls.Add(1)
+		w.WriteHeader(204)
+	})
+	free, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	port := free.Addr().(*net.TCPAddr).Port
+	free.Close()
+	change := node.XHTTPChange{Enabled: true, ListenPort: port, Transport: node.XHTTPTransport{Type: "xhttp", Mode: "auto", Path: "/test/"}}
+	candidate, err := change.Settings(vpn)
+	if err != nil {
+		t.Fatal(err)
+	}
+	candidate.Users = nil
+	if err = p.ApplyState(context.Background(), candidate); err == nil {
+		t.Fatal("204 without XHTTP listener counted as applied")
+	}
+	if calls.Load() != 2 {
+		t.Fatal("missing bounded recovery")
+	}
+	if _, err = p.Ready(context.Background()); err != nil {
+		t.Fatal("RAW recovery failed")
+	}
+	data, err := os.ReadFile(p.configPath)
+	if err != nil || strings.Contains(string(data), "alice") || strings.Contains(string(data), "xhttp-config") || !strings.Contains(string(data), `"users":[]`) {
+		t.Fatal("recovery retained failed listener or re-enabled a revoked user")
+	}
+}
+
+func TestSweepDisabledXHTTPOnly(t *testing.T) {
+	for _, name := range []string{"pulse-vless-xhttp-1", "unknown", ""} {
+		var deleted atomic.Int32
+		srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			if r.Method == http.MethodDelete {
+				if r.URL.Path != "/connections/two" {
+					t.Error("attempt to close unrelated session")
+				}
+				deleted.Add(1)
+				w.WriteHeader(204)
+				return
+			}
+			fmt.Fprintf(w, `{"connections":[{"id":"one","metadata":{"inboundUser":"alice","inboundName":"pulse-vless"}},{"id":"two","metadata":{"inboundUser":"alice","inboundName":%q}}]}`, name)
+		}))
+		n, err := NewController(srv.URL, "").sweep(context.Background(), nil, true, "")
+		srv.Close()
+		if name == xhttpPrefix+"1" {
+			if err != nil || n != 1 || deleted.Load() != 1 {
+				t.Fatal("endpoint withdrawal affected the wrong session")
+			}
+		} else if err == nil || n != 0 || deleted.Load() != 0 {
+			t.Fatal("unverified inbound metadata accepted")
+		}
+	}
+}
+
 func TestApplyStateOccupiedPortPreservesVerifiedRuntime(t *testing.T) {
 	var calls atomic.Int32
 	p, vpn, _ := liveProcess(t, func(w http.ResponseWriter, r *http.Request) { calls.Add(1); w.WriteHeader(204) })

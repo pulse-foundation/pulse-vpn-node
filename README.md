@@ -3,7 +3,7 @@
 Go server agent for Pulse VPN, running a separate pinned Mihomo process. Pulse remains the control
 panel; VPN clients connect directly to this node. This repository is GPLv3.
 
-The complete node provides VLESS + REALITY over raw TCP with Vision, live user management,
+The complete node provides VLESS + REALITY over raw TCP with Vision and optional XHTTP, live user management,
 approximate per-user traffic totals, resource metrics, configured network checks and a 15-minute
 in-memory telemetry buffer. PostgreSQL stores users, operations and traffic totals. Pulse owns
 monitoring history; its importer and dashboards are separate work.
@@ -135,12 +135,12 @@ before upgrades: an older image is not guaranteed to understand a newer schema.
 **Existing local installations:** the old files used project name `pulse-vpn-node-local`.
 Keep that name with `-p pulse-vpn-node-local` on every command to reuse its `node_database` volume;
 the new default is `pulse-vpn-node`. Preserve your existing secrets. Initial users seed only an empty
-database; changing `vless.json` does not reset managed users. Transport changes require a restart.
+database; changing `vless.json` does not reset managed users. Endpoint changes use the managed API. See [XHTTP setup and validation](docs/connections-and-access.md).
 
 ## Verify
 
 The Go integration package uses the full node plus the single test overlay. It builds the images
-once, then runs sequential subtests: `Compose`, `Init`, `Postgres`, `Lifecycle`, `Reality`, `Users`, `Traffic`
+once, then runs sequential subtests: `Compose`, `Init`, `Postgres`, `Lifecycle`, `Reality`, `Endpoints`, `Users`, `Traffic`
 and `Telemetry`. A failed image preparation stops the suite without retrying in later scenarios. Each Docker scenario
 refuses stale resources and cleans up its own project via
 `t.Cleanup`, including failures. No persistent node settings are needed.
@@ -157,7 +157,7 @@ The default, including CI, builds from the current checkout and checks the resul
 throughout the test run. A regression test also verifies that unsafe Compose configuration stops
 both full and individually selected scenarios before runtime preparation.
 
-These cover effective Compose isolation, authentication/lifecycle, real VPN traffic, live user
+These cover effective Compose isolation, authentication/lifecycle, simultaneous RAW and XHTTP traffic, live user
 changes with existing sessions, database outages, persistent traffic totals and telemetry catch-up.
 They establish local compatibility, not filtering resistance or mobile-app behavior.
 

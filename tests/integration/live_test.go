@@ -77,6 +77,13 @@ func (l *lab) live(t *testing.T, name string) {
 			}
 			progress.Reset(100 * time.Second)
 			switch line {
+			case "READY: fresh XHTTP clients":
+				need(t, name == "endpoints-live", "unexpected client restart")
+				l.compose(t, "restart", "xhttp", "xhttp-rotated")
+				l.compose(t, "up", "-d", "--no-deps", "--pull", "never", "--no-build", "--wait", "xhttp", "xhttp-rotated")
+			case "READY: verify XHTTP withdrawal":
+				need(t, name == "endpoints-live", "unexpected withdrawal request")
+				l.verifyXHTTPWithdrawal(t)
 			case "READY: database outage":
 				need(t, !outage && !recovered, "duplicate/out-of-order outage request")
 				l.compose(t, "stop", "database")
@@ -87,6 +94,9 @@ func (l *lab) live(t *testing.T, name string) {
 				recovered = true
 			default:
 				if strings.HasPrefix(line, "FAIL: ") {
+					if name == "endpoints-live" {
+						t.Fatal(line)
+					}
 					t.Fatal("live probe assertion failed (diagnostics withheld)")
 				}
 				if strings.HasPrefix(line, "PASS: ") {

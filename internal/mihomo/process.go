@@ -33,10 +33,16 @@ type Process struct {
 	controllerAddress string
 	stateMu           sync.RWMutex
 	uncertain         bool
-	startupVLESS      *node.VLESS
-	operations        chan struct{} // A single writer, with context-aware acquisition.
-	lifetime          context.Context
-	cancel            context.CancelFunc
+	// touched includes sockets from ambiguous reloads until withdrawal is verified.
+	touched      map[int]bool
+	startupVLESS *node.VLESS
+	// The operation gate owns these fields. A new activation never reuses a
+	// listener name while an old HTTP/2 parent can still submit streams.
+	xhttpName  string
+	xhttpEpoch uint64
+	operations chan struct{} // A single writer, with context-aware acquisition.
+	lifetime   context.Context
+	cancel     context.CancelFunc
 }
 
 // Start uses ctx only for startup validation. The caller owns Stop for the child lifetime.
@@ -52,15 +58,9 @@ func Start(ctx context.Context, o Options) (*Process, error) {
 		if err := o.VLESS.Validate(); err != nil {
 			return nil, err
 		}
-		if o.VLESS.Port == n {
-			return nil, errors.New("VLESS port conflicts with core controller")
+		if err := preflight(o.VLESS, n, nil); err != nil {
+			return nil, err
 		}
-		// Fail before spawning if occupied; readiness and end-to-end tests check the actual listener.
-		l, err := net.Listen("tcp", o.VLESS.Address())
-		if err != nil {
-			return nil, errors.New("VLESS listen address is unavailable")
-		}
-		_ = l.Close()
 	}
 	if err := os.MkdirAll(o.Directory, 0700); err != nil {
 		return nil, errors.New("cannot create runtime directory")
@@ -80,7 +80,11 @@ func Start(ctx context.Context, o Options) (*Process, error) {
 		return nil, errors.New("cannot create controller secret")
 	}
 	secret := hex.EncodeToString(entropy[:])
-	data, err := render(o.ControllerAddress, secret, o.VLESS)
+	var xhttpName string
+	if o.VLESS != nil && o.VLESS.XHTTP != nil && o.VLESS.XHTTP.Enabled {
+		xhttpName = xhttpPrefix + "1"
+	}
+	data, err := render(o.ControllerAddress, secret, o.VLESS, xhttpName)
 	if err != nil {
 		return nil, errors.New("cannot render core configuration")
 	}
@@ -112,7 +116,7 @@ func Start(ctx context.Context, o Options) (*Process, error) {
 		cmd: cmd, done: make(chan struct{}), configPath: path,
 		controller: NewController("http://"+o.ControllerAddress, secret),
 		binary:     o.Binary, controllerAddress: o.ControllerAddress,
-		startupVLESS: o.VLESS, operations: make(chan struct{}, 1),
+		startupVLESS: o.VLESS, xhttpName: xhttpName, xhttpEpoch: 1, touched: make(map[int]bool), operations: make(chan struct{}, 1),
 		lifetime: lifetime, cancel: lifetimeCancel,
 	}
 	p.operations <- struct{}{}
@@ -162,12 +166,12 @@ func (p *Process) readySettings(ctx context.Context, settings *node.VLESS) (stri
 	if err != nil {
 		return "", err
 	}
-	if settings != nil {
-		if err := ownsListener(ctx, p.cmd.Process.Pid, settings.Port); err != nil {
+	for _, listener := range activeListeners(settings) {
+		if err := ownsListener(ctx, p.cmd.Process.Pid, listener.Port); err != nil {
 			return "", err
 		}
 		d := net.Dialer{Timeout: time.Second}
-		conn, err := d.DialContext(ctx, "tcp", settings.ProbeAddress())
+		conn, err := d.DialContext(ctx, "tcp", listener.ProbeAddress())
 		if err != nil {
 			return "", errors.New("VLESS listener unavailable")
 		}

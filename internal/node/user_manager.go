@@ -57,15 +57,22 @@ func (m *UserManager) CreateConnection(ctx context.Context, c ConnectionChange) 
 	if !ok {
 		return Operation{}, ErrUnavailable
 	}
-	runtime, ok := m.runtime.(ManagedRuntime)
-	if !ok {
-		return Operation{}, ErrUnavailable
-	}
-	if slices.Contains(m.reservedPorts, c.ListenPort) || slices.Contains(runtime.ReservedPorts(), c.ListenPort) {
-		return Operation{}, ErrInvalid
+	if err := m.validatePort(c.ListenPort); err != nil {
+		return Operation{}, err
 	}
 	return store.CreateConnection(ctx, c)
 }
+func (m *UserManager) validatePort(port int) error {
+	runtime, ok := m.runtime.(ManagedRuntime)
+	if !ok {
+		return ErrUnavailable
+	}
+	if slices.Contains(m.reservedPorts, port) || slices.Contains(runtime.ReservedPorts(), port) {
+		return ErrInvalid
+	}
+	return nil
+}
+
 func (m *UserManager) Status() UserRuntimeStatus {
 	m.mu.RLock()
 	defer m.mu.RUnlock()

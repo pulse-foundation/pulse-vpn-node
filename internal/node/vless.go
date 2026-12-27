@@ -12,7 +12,10 @@ import (
 
 const VisionFlow = "xtls-rprx-vision"
 
+// VLESS has one access policy and a mandatory RAW endpoint. Managed nodes
+// may add XHTTP on the same address. Startup files only seed RAW.
 type VLESS struct {
+	XHTTP   *XHTTP  `json:"-"`
 	Listen  string  `json:"listen"`
 	Port    int     `json:"port"`
 	Users   []User  `json:"users"`
@@ -78,6 +81,9 @@ func (v VLESS) Validate() error {
 		if !dnsName(name) || net.ParseIP(name) != nil {
 			return errors.New("invalid REALITY server name")
 		}
+	}
+	if v.XHTTP != nil {
+		return v.validateXHTTP()
 	}
 	return nil
 }

@@ -8,6 +8,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"slices"
 	"strconv"
 	"time"
 
@@ -22,6 +23,12 @@ func copyVLESS(v *node.VLESS) *node.VLESS {
 	copy.Users = append([]node.User(nil), v.Users...)
 	copy.Reality.ShortIDs = append([]string(nil), v.Reality.ShortIDs...)
 	copy.Reality.ServerNames = append([]string(nil), v.Reality.ServerNames...)
+	if x := v.XHTTP; x != nil {
+		clone := *x
+		clone.Reality.ShortIDs = slices.Clone(x.Reality.ShortIDs)
+		clone.Reality.ServerNames = slices.Clone(x.Reality.ServerNames)
+		copy.XHTTP = &clone
+	}
 	return &copy
 }
 
@@ -81,27 +88,62 @@ func (p *Process) ApplyState(ctx context.Context, candidate *node.VLESS) error {
 	previous := copyVLESS(p.startupVLESS)
 	uncertain := p.uncertain
 	p.stateMu.RUnlock()
-	if candidate != nil {
-		if candidate.Validate() != nil {
-			return errors.New("invalid live configuration")
-		}
-		_, controllerPort, _ := net.SplitHostPort(p.controllerAddress)
-		if strconv.Itoa(candidate.Port) == controllerPort {
-			return errors.New("VLESS port conflicts with core controller")
-		}
-		if previous == nil || previous.Address() != candidate.Address() {
-			// An earlier ambiguous controller reply may have bound the candidate already.
-			// Only accept that case if this child demonstrably owns the port.
-			if !uncertain || ownsListener(ctx, p.cmd.Process.Pid, candidate.Port) != nil {
-				listener, err := net.Listen("tcp", candidate.Address())
-				if err != nil {
-					return errors.New("VLESS listen address is unavailable")
-				}
-				_ = listener.Close()
-			}
+	if candidate != nil && candidate.Validate() != nil {
+		return errors.New("invalid live configuration")
+	}
+	err = p.reload(ctx, candidate, previous, uncertain)
+	if err == nil || candidate == nil || candidate.XHTTP == nil {
+		return err
+	}
+	// A failed topology change must never restore obsolete credentials. If the
+	// previous endpoint set was idle, recover RAW with the current access policy.
+	p.stateMu.RLock()
+	uncertain = p.uncertain
+	p.stateMu.RUnlock()
+	if !uncertain && previous != nil && slices.Equal(previous.Users, candidate.Users) && candidate.XHTTP.Enabled {
+		return err
+	}
+	fallback := copyVLESS(previous)
+	if fallback == nil {
+		fallback = copyVLESS(candidate)
+		fallback.XHTTP = nil
+	}
+	if fallback.XHTTP == nil || !candidate.XHTTP.Enabled {
+		disabled := *candidate.XHTTP
+		disabled.Enabled = false
+		fallback.XHTTP = &disabled
+	}
+	fallback.Users = candidate.Users
+	if p.reload(ctx, fallback, previous, uncertain) != nil {
+		return errors.New("core reload and recovery failed")
+	}
+	return err
+}
+
+func (p *Process) reload(ctx context.Context, candidate, previous *node.VLESS, uncertain bool) error {
+	owned := map[int]bool{}
+	for _, l := range activeListeners(previous) {
+		owned[l.Port] = true
+	}
+	if uncertain {
+		var err error
+		owned, err = ownedListeners(ctx, p.cmd.Process.Pid)
+		if err != nil {
+			return err
 		}
 	}
-	data, err := render(p.controllerAddress, p.controller.secret, candidate)
+	if err := preflight(candidate, p.ReservedPorts()[0], owned); err != nil {
+		return err
+	}
+	var xhttpName string
+	if candidate != nil && candidate.XHTTP != nil && candidate.XHTTP.Enabled {
+		xhttpName = p.xhttpName
+		if xhttpName == "" {
+			p.xhttpEpoch++
+			xhttpName = xhttpPrefix + strconv.FormatUint(p.xhttpEpoch, 10)
+		}
+	}
+	data, err := render(p.controllerAddress, p.controller.secret, candidate, xhttpName)
 	if err != nil {
 		return errors.New("invalid live user configuration")
 	}
@@ -126,12 +168,37 @@ func (p *Process) ApplyState(ctx context.Context, candidate *node.VLESS) error {
 	}
 	p.stateMu.Lock()
 	p.uncertain = true
+	for _, l := range activeListeners(previous) {
+		p.touched[l.Port] = true
+	}
+	for _, l := range activeListeners(candidate) {
+		p.touched[l.Port] = true
+	}
 	p.stateMu.Unlock()
 	if err := p.controller.Apply(ctx, data); err != nil {
 		return err
 	}
 	if _, err := p.readySettings(ctx, candidate); err != nil {
 		return errors.New("core reload postconditions failed")
+	}
+	for _, l := range activeListeners(candidate) {
+		delete(p.touched, l.Port)
+	}
+	if len(p.touched) > 0 {
+		ports, err := ownedListeners(ctx, p.cmd.Process.Pid)
+		if err != nil {
+			return err
+		}
+		for port := range p.touched {
+			if ports[port] {
+				return errors.New("withdrawn VLESS listener still open")
+			}
+		}
+	}
+	if candidate != nil && candidate.XHTTP != nil && !candidate.XHTTP.Enabled {
+		if _, err := p.controller.sweep(ctx, nil, true, ""); err != nil {
+			return err
+		}
 	}
 	if ctx.Err() != nil || p.lifetime.Err() != nil {
 		return errors.New("core operation cancelled")
@@ -141,7 +208,9 @@ func (p *Process) ApplyState(ctx context.Context, candidate *node.VLESS) error {
 	}
 	p.stateMu.Lock()
 	p.startupVLESS = copyVLESS(candidate)
+	p.xhttpName = xhttpName
 	p.uncertain = false
+	clear(p.touched)
 	p.stateMu.Unlock()
 	return nil
 }
@@ -154,7 +223,8 @@ func (p *Process) SweepRevoked(ctx context.Context, names []string) (int, error)
 		return 0, err
 	}
 	defer release()
-	return p.controller.SweepRevoked(ctx, names)
+	v := p.startupVLESS
+	return p.controller.sweep(ctx, names, v != nil && v.XHTTP != nil, p.xhttpName)
 }
 
 var _ node.UserRuntime = (*Process)(nil)

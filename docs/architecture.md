@@ -19,10 +19,11 @@ See [local setup](local-reality.md) and [live users](live-users.md).
 
 ## Transport evolution
 
-[Single VLESS connection and transport selection](connections-and-access.md) records the agreed
-future boundary: one connection per Node, transport chosen at creation and inherited by all accesses,
-with explicit revisioned conversion/rollback. XHTTP and conversion are not implemented by this
-architecture change. Existing raw TCP behavior remains the baseline.
+[VLESS endpoints](connections-and-access.md) describes the mandatory RAW listener and optional
+XHTTP listener, each with independent REALITY material. The shared revision includes both
+endpoints and the single access policy. Migration 008 wraps existing RAW settings without
+regenerating credentials. Managed startup applies the persisted topology, including disabled
+XHTTP settings. Legacy startup files seed only RAW.
 
 ## Responsibilities and deployment
 
@@ -364,7 +365,7 @@ fits the currently accepted approximate accounting and independently pinned core
 boundary unless a demonstrated requirement changes it. PostgreSQL was chosen for local persistence;
 do not silently substitute SQLite or depend on the central Pulse database for each connection.
 
-The first supported protocol is VLESS + REALITY over raw TCP. sing-box integration, other protocols,
+The supported protocol is VLESS + REALITY over raw TCP and optional XHTTP. sing-box integration, other protocols,
 exact billing, and a custom Mihomo fork are outside the initial scope. This node does not replace
 client applications or generate a second management UI.
 
@@ -468,7 +469,7 @@ the saved tar/config ID is published without rebuilding. Both native Linux archi
 must pass the complete suite. Publication verifies registry manifest digests against the
 saved config IDs and uploads `pulse-node-release.json` last as the readiness marker.
 Manifest v1 contains `version`, `commit`, `verifiedAt`, `protocolVersion: 1`,
-`schemaVersion: 7`, and `architectures.amd64` / `architectures.arm64`, each with immutable
+`schemaVersion: 8`, and `architectures.amd64` / `architectures.arm64`, each with immutable
 `reference` and config `imageId`. Registry manifest digests and Docker config IDs are
 different identifiers. SQL schema metadata describes compatibility; it does not promise
 an automatic schema upgrade.

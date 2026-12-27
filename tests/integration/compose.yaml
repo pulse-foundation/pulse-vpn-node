@@ -103,6 +103,15 @@ services:
   replacement:
     <<: *client
     command: [-d, /tmp/client, -f, /fixtures/replacement.json]
+  xhttp:
+    <<: *client
+    command: [-d, /tmp/client, -f, /fixtures/xhttp.json]
+  xhttp-second:
+    <<: *client
+    command: [-d, /tmp/client, -f, /fixtures/xhttp-second.json]
+  xhttp-rotated:
+    <<: *client
+    command: [-d, /tmp/client, -f, /fixtures/xhttp-rotated.json]
   bad-key:
     <<: *client
     command: [-d, /tmp/client, -f, /fixtures/bad-key.json]

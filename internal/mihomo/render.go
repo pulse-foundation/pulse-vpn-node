@@ -6,31 +6,50 @@ import (
 	"github.com/pulse-foundation/pulse-vpn-node/internal/node"
 )
 
+const rawName = "pulse-vless"
+const xhttpPrefix = "pulse-vless-xhttp-"
+
+func listenerConfig(name, listen string, port int, reality node.Reality, users []map[string]string) map[string]any {
+	return map[string]any{
+		"name": name, "type": "vless", "listen": listen, "port": port, "users": users,
+		"reality-config": map[string]any{
+			"dest": reality.Destination, "private-key": reality.PrivateKey,
+			// Only the configured internal REALITY target dial bypasses the allowlist.
+			"proxy": "DIRECT", "short-id": reality.ShortIDs, "server-names": reality.ServerNames,
+		},
+	}
+}
+
 // render is deterministic and has no I/O. JSON is accepted by Mihomo's YAML reader.
-func render(address, secret string, vpn *node.VLESS) ([]byte, error) {
+func render(address, secret string, vpn *node.VLESS, xhttpName string) ([]byte, error) {
 	listeners := []any{}
 	rules := []string{}
 	if vpn != nil {
 		if err := vpn.Validate(); err != nil {
 			return nil, err
 		}
-		users := make([]map[string]string, 0, len(vpn.Users))
-		// UDP and mux parents can survive closing their outbound trackers.
-		// Re-authorize any new outbound flow against the current user snapshot.
+		raw := make([]map[string]string, 0, len(vpn.Users))
+		xhttp := make([]map[string]string, 0, len(vpn.Users))
+		// Pooled XHTTP parents can outlive a listener. Only the current
+		// activation and RAW may authorize flows for a valid identity.
 		for _, u := range vpn.Users {
-			rules = append(rules, "IN-USER,"+u.Name+",DIRECT")
-			users = append(users, map[string]string{"username": u.Name, "uuid": u.UUID, "flow": node.VisionFlow})
+			if vpn.XHTTP == nil {
+				rules = append(rules, "IN-USER,"+u.Name+",DIRECT")
+			} else {
+				rules = append(rules, "AND,((IN-NAME,"+rawName+"),(IN-USER,"+u.Name+")),DIRECT")
+				if vpn.XHTTP.Enabled {
+					rules = append(rules, "AND,((IN-NAME,"+xhttpName+"),(IN-USER,"+u.Name+")),DIRECT")
+				}
+			}
+			raw = append(raw, map[string]string{"username": u.Name, "uuid": u.UUID, "flow": node.VisionFlow})
+			xhttp = append(xhttp, map[string]string{"username": u.Name, "uuid": u.UUID})
 		}
-		listeners = append(listeners, map[string]any{
-			"name": "pulse-vless", "type": "vless", "listen": vpn.Listen,
-			"port": vpn.Port, "users": users,
-			"reality-config": map[string]any{
-				"dest": vpn.Reality.Destination, "private-key": vpn.Reality.PrivateKey,
-				// Only the configured internal REALITY target dial bypasses the allowlist.
-				"proxy":    "DIRECT",
-				"short-id": vpn.Reality.ShortIDs, "server-names": vpn.Reality.ServerNames,
-			},
-		})
+		listeners = append(listeners, listenerConfig(rawName, vpn.Listen, vpn.Port, vpn.Reality, raw))
+		if x := vpn.XHTTP; x != nil && x.Enabled {
+			config := listenerConfig(xhttpName, vpn.Listen, x.ListenPort, x.Reality, xhttp)
+			config["xhttp-config"] = map[string]string{"mode": x.Transport.Mode, "path": x.Transport.Path}
+			listeners = append(listeners, config)
+		}
 	}
 	rules = append(rules, "MATCH,REJECT")
 	return json.Marshal(map[string]any{

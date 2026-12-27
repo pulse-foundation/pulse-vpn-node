@@ -15,6 +15,7 @@ const maxSnapshotConnections = 16384
 const maxSweepDeletes = 128
 
 var connectionIDPattern = regexp.MustCompile(`^[a-zA-Z0-9_-]{1,128}$`)
+var xhttpPattern = regexp.MustCompile(`^` + xhttpPrefix + `[1-9][0-9]*$`)
 var inboundUserPattern = regexp.MustCompile(`^[a-zA-Z0-9_-]{1,64}$`)
 
 type trackedConnection struct {
@@ -23,12 +24,17 @@ type trackedConnection struct {
 	Download json.RawMessage `json:"download"`
 	Start    json.RawMessage `json:"start"`
 	Metadata *struct {
+		InboundName string  `json:"inboundName"`
 		InboundUser *string `json:"inboundUser"`
 	} `json:"metadata"`
 }
 
 func (c *Controller) SweepRevoked(ctx context.Context, names []string) (int, error) {
-	if len(names) == 0 {
+	return c.sweep(ctx, names, false, "")
+}
+
+func (c *Controller) sweep(ctx context.Context, names []string, trackXHTTP bool, activeName string) (int, error) {
+	if len(names) == 0 && !trackXHTTP {
 		return 0, nil
 	}
 	revoked := make(map[string]bool, len(names))
@@ -42,9 +48,16 @@ func (c *Controller) SweepRevoked(ctx context.Context, names []string) (int, err
 	if err != nil {
 		return 0, err
 	}
+	if trackXHTTP {
+		for _, conn := range connections {
+			if conn.Metadata.InboundName != rawName && !xhttpPattern.MatchString(conn.Metadata.InboundName) {
+				return 0, errors.New("unverified inbound listener identity")
+			}
+		}
+	}
 	closed := 0
 	for _, conn := range connections {
-		if !revoked[*conn.Metadata.InboundUser] {
+		if !revoked[*conn.Metadata.InboundUser] && !(trackXHTTP && conn.Metadata.InboundName != rawName && conn.Metadata.InboundName != activeName) {
 			continue
 		}
 		if closed == maxSweepDeletes {

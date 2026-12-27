@@ -12,7 +12,7 @@ import (
 	"time"
 )
 
-const BackupSchemaVersion = 7
+const BackupSchemaVersion = 8
 const maxBackupSize = 64 << 20
 
 // DatabaseBackup is a secret-bearing logical snapshot, never an HTTP/log DTO.
@@ -110,9 +110,8 @@ func recoveryID() (string, error) {
 // RestoreBackup requires a fresh database. It never overwrites a serving store.
 // Without complete current intent every restored identity stays durably held.
 func (s *Store) RestoreBackup(ctx context.Context, b DatabaseBackup, intent *RecoveryIntent) (RecoveryResult, error) {
-	// Schema 6 differs only by the nullable activity column. PostgreSQL restores
-	// its missing JSON field as NULL; older backups must not invent activity.
-	if b.FormatVersion != 1 || (b.SchemaVersion != 6 && b.SchemaVersion != BackupSchemaVersion) || b.Revision < 1 || b.Revision >= int64(1<<63-1) {
+	// Versions 6 and 7 contain only RAW. Version 6 has no activity column.
+	if b.FormatVersion != 1 || b.SchemaVersion < 6 || b.SchemaVersion > BackupSchemaVersion || b.Revision < 1 || b.Revision >= int64(1<<63-1) {
 		return RecoveryResult{}, node.ErrInvalid
 	}
 	raw, err := json.Marshal(b)
@@ -165,15 +164,38 @@ func (s *Store) RestoreBackup(ctx context.Context, b DatabaseBackup, intent *Rec
 		Initialized           bool            `json:"initialized"`
 		ConnectionInitialized bool            `json:"connection_initialized"`
 		ConnectionSettings    json.RawMessage `json:"connection_settings"`
+		ConnectionEndpoints   json.RawMessage `json:"connection_endpoints"`
 	}
 	if json.Unmarshal(b.State, &state) != nil || !state.Initialized || state.Revision != b.Revision {
 		return result, node.ErrInvalid
 	}
-	var connection any
-	if string(state.ConnectionSettings) != "null" && len(state.ConnectionSettings) > 0 {
-		connection = []byte(state.ConnectionSettings)
+	var connection []byte
+	if b.SchemaVersion < 8 {
+		if state.ConnectionSettings == nil || state.ConnectionEndpoints != nil {
+			return result, node.ErrInvalid
+		}
+		if string(state.ConnectionSettings) != "null" {
+			var legacy node.VLESS
+			if json.Unmarshal(state.ConnectionSettings, &legacy) != nil || len(legacy.Users) != 0 {
+				return result, node.ErrInvalid
+			}
+			connection, err = encodeEndpoints(&legacy)
+			if err != nil {
+				return result, node.ErrInvalid
+			}
+		}
+	} else {
+		if state.ConnectionEndpoints == nil || state.ConnectionSettings != nil {
+			return result, node.ErrInvalid
+		}
+		if string(state.ConnectionEndpoints) != "null" {
+			connection = state.ConnectionEndpoints
+		}
 	}
-	if _, err = tx.Exec(ctx, `UPDATE node_user_state SET initialized=true,revision=$1,applied_revision=0,connection_initialized=$2,connection_settings=$3,recovery_generation=$4,recovery_pending=$5,recovery_request_id=$6,recovery_request_hash=$7,recovery_restore_revision=$1 WHERE singleton`, revision, state.ConnectionInitialized, connection, id, result.Pending, requestID, requestHash); err != nil {
+	if _, err = decodeEndpoints(connection); err != nil || connection != nil && !state.ConnectionInitialized {
+		return result, node.ErrInvalid
+	}
+	if _, err = tx.Exec(ctx, `UPDATE node_user_state SET initialized=true,revision=$1,applied_revision=0,connection_initialized=$2,connection_endpoints=$3,recovery_generation=$4,recovery_pending=$5,recovery_request_id=$6,recovery_request_hash=$7,recovery_restore_revision=$1 WHERE singleton`, revision, state.ConnectionInitialized, connection, id, result.Pending, requestID, requestHash); err != nil {
 		return result, sanitized(err)
 	}
 	for _, item := range []struct {

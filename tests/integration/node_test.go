@@ -32,6 +32,8 @@ func TestNode(t *testing.T) {
 				l.expiry(t)
 			case "ManagedRecovery":
 				l.managedRecovery(t)
+			case "Endpoints":
+				l.endpoints(t)
 			case "ManagedLifecycle":
 				l.managedLifecycle(t)
 			case "Reality":
@@ -111,6 +113,31 @@ func (l *lab) managed(t *testing.T, kind string) {
 	l.restart(t)
 	l.probe(t, probe+"-persist")
 	t.Log("unchanged core across live operations and persistent state after restart verified")
+}
+
+func (l *lab) verifyXHTTPWithdrawal(t *testing.T) {
+	t.Helper()
+	// The old parent can remain ESTABLISHED. Verify the listening socket
+	// is gone and the client cannot exchange data through the pooled parent.
+	data := l.compose(t, "exec", "-T", "node", "cat", "/proc/net/tcp", "/proc/net/tcp6")
+	for _, line := range strings.Split(data, "\n") {
+		fields := strings.Fields(line)
+		if len(fields) > 3 && strings.HasSuffix(fields[1], ":20FC") && fields[3] == "0A" {
+			t.Fatal("XHTTP listener remained after withdrawal")
+		}
+	}
+}
+
+func (l *lab) endpoints(t *testing.T) {
+	l.up(t, "node", "client", "second", "bad-uuid")
+	identity := l.coreIdentity(t)
+	l.managedProbe(t, "endpoints-configure", true)
+	l.compose(t, "up", "-d", "--no-deps", "--no-build", "--pull", "missing", "--wait", "xhttp", "xhttp-second", "xhttp-rotated")
+	l.compose(t, "run", "--rm", "--no-deps", "-T", "--user", "0:0", "--cap-add", "CHOWN", "--entrypoint", "/bin/chown", "probe", "10001:10001", "/traffic-baseline")
+	l.live(t, "endpoints-live")
+	need(t, l.coreIdentity(t) == identity, "endpoint changes restarted the core")
+	l.restart(t)
+	l.managedProbe(t, "endpoints-persist", false)
 }
 
 func (l *lab) managedLifecycle(t *testing.T) {

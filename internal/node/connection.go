@@ -18,7 +18,9 @@ type Connection struct {
 }
 type ConnectionTransport struct {
 	Type string `json:"type"`
-	Flow string `json:"flow"`
+	Flow string `json:"flow,omitempty"`
+	Mode string `json:"mode,omitempty"`
+	Path string `json:"path,omitempty"`
 }
 type ConnectionReality struct {
 	PublicKey   string   `json:"publicKey"`
@@ -34,21 +36,29 @@ func DescribeConnection(v *VLESS) (*Connection, error) {
 	if err := v.Validate(); err != nil {
 		return nil, errors.New("invalid connection settings")
 	}
-	raw, err := base64.RawURLEncoding.DecodeString(v.Reality.PrivateKey)
+	public, err := v.Reality.publicKey()
 	if err != nil {
-		return nil, errors.New("invalid connection key")
-	}
-	key, err := ecdh.X25519().NewPrivateKey(raw)
-	if err != nil {
-		return nil, errors.New("invalid connection key")
+		return nil, err
 	}
 	return &Connection{
 		Protocol: "vless", Transport: ConnectionTransport{Type: "raw", Flow: VisionFlow}, ListenPort: v.Port,
-		Reality: ConnectionReality{PublicKey: base64.RawURLEncoding.EncodeToString(key.PublicKey().Bytes()), ShortIDs: append([]string(nil), v.Reality.ShortIDs...), ServerNames: append([]string(nil), v.Reality.ServerNames...)},
+		Reality: ConnectionReality{PublicKey: public, ShortIDs: append([]string(nil), v.Reality.ShortIDs...), ServerNames: append([]string(nil), v.Reality.ServerNames...)},
 	}, nil
 }
 
-// ConnectionChange creates the singleton listener; transport conversion is not implicit.
+func (r Reality) publicKey() (string, error) {
+	raw, err := base64.RawURLEncoding.DecodeString(r.PrivateKey)
+	if err != nil {
+		return "", ErrInvalid
+	}
+	key, err := ecdh.X25519().NewPrivateKey(raw)
+	if err != nil {
+		return "", ErrInvalid
+	}
+	return base64.RawURLEncoding.EncodeToString(key.PublicKey().Bytes()), nil
+}
+
+// ConnectionChange initializes RAW on an idle node.
 type ConnectionChange struct {
 	Key              string `json:"-"`
 	ExpectedRevision int64  `json:"expectedRevision"`
@@ -66,17 +76,25 @@ func (c ConnectionChange) NewSettings() (*VLESS, error) {
 	if c.Transport.Type != "raw" {
 		return nil, ErrInvalid
 	}
-	key, err := ecdh.X25519().GenerateKey(rand.Reader)
+	reality, err := newReality(c.Reality.Destination, c.Reality.ServerNames)
 	if err != nil {
-		return nil, ErrUnavailable
+		return nil, err
 	}
-	var short [8]byte
-	if _, err = rand.Read(short[:]); err != nil {
-		return nil, ErrUnavailable
-	}
-	v := &VLESS{Listen: "0.0.0.0", Port: c.ListenPort, Users: []User{}, Reality: Reality{Destination: c.Reality.Destination, ServerNames: append([]string(nil), c.Reality.ServerNames...), PrivateKey: base64.RawURLEncoding.EncodeToString(key.Bytes()), ShortIDs: []string{hex.EncodeToString(short[:])}}}
+	v := &VLESS{Listen: "0.0.0.0", Port: c.ListenPort, Users: []User{}, Reality: reality}
 	if v.Validate() != nil {
 		return nil, ErrInvalid
 	}
 	return v, nil
+}
+
+func newReality(destination string, names []string) (Reality, error) {
+	key, err := ecdh.X25519().GenerateKey(rand.Reader)
+	if err != nil {
+		return Reality{}, ErrUnavailable
+	}
+	var short [8]byte
+	if _, err = rand.Read(short[:]); err != nil {
+		return Reality{}, ErrUnavailable
+	}
+	return Reality{Destination: destination, ServerNames: append([]string(nil), names...), PrivateKey: base64.RawURLEncoding.EncodeToString(key.Bytes()), ShortIDs: []string{hex.EncodeToString(short[:])}}, nil
 }

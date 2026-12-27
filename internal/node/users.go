@@ -106,12 +106,13 @@ type UserStore interface {
 	RecordApply(context.Context, int64, string) error
 }
 
-// ManagedStore extends the same revision stream with its singleton listener.
+// ManagedStore extends the same revision stream with its connection endpoints.
 // InitializeManaged imports a legacy startup file once, never overwriting SQL state.
 type ManagedStore interface {
 	UserStore
 	InitializeManaged(context.Context, *VLESS) (UserSnapshot, error)
 	CreateConnection(context.Context, ConnectionChange) (Operation, error)
+	ChangeXHTTP(context.Context, XHTTPChange) (Operation, error)
 }
 type ManagedRuntime interface {
 	// ReservedPorts identifies runtime-owned TCP ports that a listener must not use.

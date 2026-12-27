@@ -45,7 +45,7 @@ verifies recorded checksums. Normal agent startup never creates schema. Future c
 versioned migrations. Do not remove the database volume to restart a node. Initial users are imported
 exactly once; the connection is imported once without regenerating REALITY material. Later file edits
 do not reset SQL state, rotate keys or re-enable disabled identities. In managed mode SQL owns the
-singleton connection; changing its transport after creation is unsupported.
+connection and its [endpoints](connections-and-access.md).
 
 ## Authenticated API
 
@@ -54,6 +54,8 @@ All routes require the existing bearer token; responses use `Cache-Control: no-s
 | Route | Behavior |
 | --- | --- |
 | `GET /api/v1/users` | Global desired revision, visible user names/enabled state/credentialRevision and runtime status; no UUIDs |
+| `GET /api/v1/connection/endpoints` | Desired topology, shared revision and locally verified applied revision |
+| `PUT /api/v1/connection/endpoints/xhttp` | Set the optional XHTTP endpoint for all accesses |
 | `PUT /api/v1/connection` | Create the single raw connection; returns 202 with a shared revision operation |
 | `PUT /api/v1/users/{name}` | Create a user or change enabled state; returns 202 with an operation |
 | `DELETE /api/v1/users/{name}` | Remove visible access, retain accounting and revoked identity history |
@@ -143,9 +145,9 @@ available. Create the connection using the latest users revision and an idempote
 ```
 
 The API generates and stores REALITY secrets once. Poll the returned operation and confirm the
-runtime revision before using the descriptor. An identical create with a fresh expected revision
-retains all connection material; different settings return 409. Conversion, multiple listeners and
-XHTTP are unsupported. The container port must match the deployment's published port mapping.
+runtime revision before using the descriptor. Only the same idempotency key and request may
+repeat creation. A fresh create on a configured node returns 409. The container port must match
+the deployment's published port mapping.
 The agent's actual management port and the adapter's controller port are rejected with HTTP 400
 before storing any intent or advancing the revision. An unrelated occupied port can still fail
 asynchronously when the reconciler attempts to bind it.

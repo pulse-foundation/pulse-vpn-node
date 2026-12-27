@@ -1,67 +1,91 @@
-# Single VLESS Connection And Transport Selection
+# VLESS connection and endpoints
 
-Status: one VLESS/REALITY connection with raw TCP and Vision is implemented, including managed idle
-startup and revisioned singleton creation. XHTTP selection and conversion remain architectural direction.
+A managed node has one logical VLESS connection, or no connection while idle. RAW TCP with
+REALITY and Vision is mandatory after creation. An administrator may enable a second endpoint
+for XHTTP with REALITY, mode `auto` and no flow. Both listeners run in one pinned Mihomo child.
+Every active user can select either endpoint with the same UUID. New accesses inherit the same
+set. Disablement, rotation, deletion and expiry apply to both. There are no per-endpoint users
+or quotas. Accounting aggregates each tracker by credential identity, including retired identities.
 
-## Cardinality And Ownership
+## Management contract
 
-Keep one configured VLESS connection per Node; an unconfigured Node may remain idle. Select its
-transport at creation. All accesses inherit this choice. Do not add per-user transport flags,
-parallel raw/XHTTP listeners, listener collections or a port dispatcher for this feature.
+Check `capabilities.connectionEndpointsVersion = 1` on authenticated `GET /api/v1/status`.
+Legacy agents expose only the RAW descriptor. `GET /api/v1/connection` still returns verified RAW.
+The [OpenAPI contract](../api/openapi.yaml) defines the managed endpoint resource.
 
-Separate the Node's lifecycle identity, its connection identity/configuration and its stable access
-identities. They need not become separate packages or tables merely for naming. A conversion preserves
-those identities. The control panel owns client-to-access mappings and profile generation; the Node
-stores credentials/access state and serves clients independently of the control panel.
+`GET /api/v1/connection/endpoints` returns the desired set and the shared user/connection revision.
+The applied revision refers to verified local application by this process. It starts at zero on
+restart. An idle response looks like this:
 
-Retain Go plus one unmodified, pinned core child. Evolve the existing single-VLESS settings at the
-core boundary into typed transport variants when implementing the feature; do not create a core per
-transport or pass arbitrary adapter JSON through the API. The adapter owns transport/flow mapping,
-validation, rendering and observed runtime state. Raw TCP + Vision is the initial default. XHTTP's
-fields and flow rules require separate validation and compatibility evidence.
+```json
+{"schemaVersion":1,"revision":1,"appliedRevision":1,"endpoints":[]}
+```
 
-Expose supported combinations through a versioned capability contract, scoped to the shipped agent
-and adapter, not just the underlying binary's theoretical features. Reject unsupported combinations
-explicitly. A future adapter must pass the same behavior checks before claiming support; there is no
-silent transport/security fallback.
+A configured node returns RAW first and includes XHTTP once created, even when disabled.
+Illustrative public values:
 
-## Creation, Conversion And Recovery
+```json
+{
+  "schemaVersion": 1,
+  "revision": 8,
+  "appliedRevision": 8,
+  "endpoints": [
+    {
+      "id": "raw", "enabled": true, "protocol": "vless", "listenPort": 8443,
+      "transport": {"type":"raw","flow":"xtls-rprx-vision"},
+      "reality": {"publicKey":"<raw-public-key>","shortIds":["aabbccdd"],"serverNames":["target.example"]}
+    },
+    {
+      "id": "xhttp", "enabled": true, "protocol": "vless", "listenPort": 8444,
+      "transport": {"type":"xhttp","mode":"auto","path":"/example/"},
+      "reality": {"publicKey":"<xhttp-public-key>","shortIds":["11223344"],"serverNames":["target.example"]}
+    }
+  ]
+}
+```
 
-Creation chooses one supported transport. Noninteractive init remains a fresh-state preparation tool,
-not a transport conversion or credential rotation mechanism. Existing valid files must be preserved;
-conflicting arguments fail rather than rewriting an installed service.
+Send `PUT /api/v1/connection/endpoints/xhttp` with the current revision, bearer authorization
+and a fresh `Idempotency-Key`. For example:
 
-A future conversion API records durable, revisioned intent and an idempotent operation, with explicit
-expected-revision checks. The application reconciler applies configuration; HTTP handlers do not launch
-unowned work. Preserve a protected prior transport configuration for explicit rollback and retain the
-existing desired/applying/verified-applied/failed distinction. Preserve connection/access identities,
-compatible UUIDs and REALITY keys, enabled states and cumulative traffic. A required credential change
-must be explicitly disclosed to the caller, not hidden inside conversion.
+```json
+{"expectedRevision":8,"enabled":false,"listenPort":8444,"transport":{"type":"xhttp","mode":"auto","path":"/example/"}}
+```
 
-Only one transport is active. Existing sessions may close and old profiles may stop working; clients
-need refreshed profiles. Readiness/controller success does not prove remote connectivity. Configuration
-application and external end-to-end verification must remain distinguishable in the operation contract.
-Rollback restores transport configuration while incorporating current access state; it must never
-restore an old user snapshot and re-enable revoked identities. Consumers may need to refresh profiles
-again after rollback.
+The first enable generates a separate X25519 key and short ID. XHTTP inherits the RAW listen
+address, destination and server names. The path consists of slash-delimited letters, digits,
+hyphens or underscores with leading and trailing slashes, at most 128 characters. Port conflicts
+with RAW, management or controller and unknown settings return 400. A stale revision, a reused
+key with a changed request, missing RAW, disabling an absent endpoint or changing an enabled
+endpoint's port/path returns 409. Disable first, then change the settings or enable again. Keep the
+same key and request for a retry. The response is the original operation, even after later edits.
 
-Serialize access and transport changes or reject conflicting mutations with a retryable conflict;
-never reconcile competing snapshots that overwrite each other's intent. Ordinary user changes keep
-the no-routine-core-restart requirement. Transport maintenance may need a different disruption budget.
-The Node still does not manage Docker or the host firewall. Any port publication/container recreation
-belongs to the deployment controller and must be coordinated as explicit maintenance.
+A 202 response acknowledges durable intent. Poll its `Location` and compare the endpoint set and
+revisions before using the public settings. A port occupied by another process can produce a
+failed operation while RAW continues serving. The writer retries the latest intent. If a reload
+fails, recovery uses the current users and verifies listener ownership. Never use a previous
+configuration file to restore revoked credentials.
 
-## Compatibility And Acceptance
+## Deployment and recovery
 
-Existing startup settings and managed users map to the raw TCP variant without regeneration. Preserve
-current user names as accounting identities, UUIDs, secret files, disabled state and historical totals.
-Use new reviewed migrations and a documented API/config transition when implementing persistence;
-never rewrite released migrations. Do not use transport names as user IDs or reset counters during
-conversion. Managed creation uses migration `003_node_lifecycle.sql` and the shared operation revision stream.
-No conversion or XHTTP schema/API is implied.
+The default [Compose configuration](../compose.yaml) publishes only RAW. For an explicit XHTTP
+deployment, reserve a separate TCP host port and add the commented mapping for container TCP 8444
+to the node service. For example, public 443 maps to internal 8443 and public 8443 maps to internal
+8444. Check host and container conflicts separately. XUDP uses the TCP transport. Keep management
+on loopback and PostgreSQL and the core controller private. Recreating the container can interrupt
+RAW sessions. The agent cannot change host ports or firewall rules.
 
-Before enabling XHTTP/conversion, test supported client/core combinations, actual bidirectional traffic,
-user creation and targeted revocation, unrelated-session behavior, traffic attribution, restart
-persistence, invalid/bind-conflicting configurations, stale revisions, apply failures and rollback.
-Revocations must survive failed conversion and rollback. Document which operations interrupt sessions.
-Tests establish interoperability; they do not establish resistance to filtering in public networks.
+Test each published endpoint independently with a compatible client and a real transfer before
+distributing profiles. Controller success and port ownership only establish local application.
+To withdraw XHTTP, stop distributing the profile, disable XHTTP, verify the operation and RAW
+connectivity, then remove its mapping. The adapter rejects new flows and repeatedly closes XHTTP
+trackers by listener name and connection ID. A pooled parent may outlive an empty tracker sample. Each activation gets a distinct internal listener name. Only current names and active users can start flows, including after re-enable.
+Check existing and new streams with the deployed client. A maintenance restart also ends all RAW
+sessions. The [local lab](live-users.md) uses pinned Mihomo v1.19.35, isolated targets and synthetic users.
+
+Migration 008 wraps the existing RAW settings in `node_user_state.connection_endpoints` without
+changing the user ledger or keys. SQL remains authoritative after the first startup-file import.
+The previous column is removed so old agents cannot silently load partial topology. Schema 8
+backups include both sets of private keys, even for disabled XHTTP. Protect backups as secrets.
+Restore only to a fresh database and validate the expected topology and current revocations before
+publishing ports. A schema 6 or 7 backup represents RAW only. Disabling XHTTP is the normal
+feature rollback. Reverting the database or image requires a separate compatible recovery.

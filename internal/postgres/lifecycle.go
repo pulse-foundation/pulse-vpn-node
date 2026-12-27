@@ -7,7 +7,6 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"errors"
-	"slices"
 
 	"github.com/jackc/pgx/v5"
 	"github.com/pulse-foundation/pulse-vpn-node/internal/node"
@@ -42,16 +41,11 @@ func (s *Store) InitializeManaged(ctx context.Context, seed *node.VLESS) (node.U
 		return node.UserSnapshot{}, node.ErrUnavailable
 	}
 	if !imported {
-		var raw []byte
-		if seed != nil {
-			v := *seed
-			v.Users = []node.User{}
-			raw, err = json.Marshal(v)
-			if err != nil {
-				return node.UserSnapshot{}, node.ErrInvalid
-			}
+		raw, err := encodeEndpoints(seed)
+		if err != nil {
+			return node.UserSnapshot{}, node.ErrInvalid
 		}
-		if _, err = tx.Exec(ctx, "UPDATE node_user_state SET connection_initialized=true,connection_settings=$1 WHERE singleton", raw); err != nil {
+		if _, err = tx.Exec(ctx, "UPDATE node_user_state SET connection_initialized=true,connection_endpoints=$1 WHERE singleton", raw); err != nil {
 			return node.UserSnapshot{}, node.ErrUnavailable
 		}
 	}
@@ -66,14 +60,27 @@ func (s *Store) InitializeManaged(ctx context.Context, seed *node.VLESS) (node.U
 }
 
 func (s *Store) CreateConnection(ctx context.Context, c node.ConnectionChange) (node.Operation, error) {
-	if !keyPattern.MatchString(c.Key) || c.ExpectedRevision < 1 || c.Transport.Type != "raw" {
+	return s.changeConnection(ctx, c.Key, c.ExpectedRevision, "connection:", c, func(current *node.VLESS) (*node.VLESS, error) {
+		if current != nil {
+			return nil, node.ErrConflict
+		}
+		return c.NewSettings()
+	})
+}
+
+func (s *Store) ChangeXHTTP(ctx context.Context, c node.XHTTPChange) (node.Operation, error) {
+	return s.changeConnection(ctx, c.Key, c.ExpectedRevision, "xhttp:", c, c.Settings)
+}
+
+func (s *Store) changeConnection(ctx context.Context, key string, expected int64, kind string, body any, change func(*node.VLESS) (*node.VLESS, error)) (node.Operation, error) {
+	if !keyPattern.MatchString(key) || expected < 1 {
 		return node.Operation{}, node.ErrInvalid
 	}
-	raw, err := json.Marshal(c)
+	raw, err := json.Marshal(body)
 	if err != nil {
 		return node.Operation{}, node.ErrInvalid
 	}
-	hash := sha256.Sum256(append([]byte("connection:"), raw...))
+	hash := sha256.Sum256(append([]byte(kind), raw...))
 	ctx, cancel := context.WithTimeout(ctx, queryTimeout)
 	defer cancel()
 	tx, err := s.pool.Begin(ctx)
@@ -87,7 +94,7 @@ func (s *Store) CreateConnection(ctx context.Context, c node.ConnectionChange) (
 	}
 	var prior node.Operation
 	var savedHash []byte
-	err = tx.QueryRow(ctx, "SELECT revision,state,error,request_hash FROM node_user_operations WHERE idempotency_key=$1", c.Key).Scan(&prior.Revision, &prior.State, &prior.Error, &savedHash)
+	err = tx.QueryRow(ctx, "SELECT revision,state,error,request_hash FROM node_user_operations WHERE idempotency_key=$1", key).Scan(&prior.Revision, &prior.State, &prior.Error, &savedHash)
 	if err == nil {
 		if string(savedHash) != string(hash[:]) {
 			return node.Operation{}, node.ErrConflict
@@ -97,43 +104,37 @@ func (s *Store) CreateConnection(ctx context.Context, c node.ConnectionChange) (
 	if !errors.Is(err, pgx.ErrNoRows) {
 		return node.Operation{}, node.ErrUnavailable
 	}
-	if c.ExpectedRevision != revision {
+	if expected != revision {
 		return node.Operation{}, node.ErrConflict
 	}
 	var settings []byte
-	var managed bool
-	if err = tx.QueryRow(ctx, "SELECT connection_initialized,connection_settings FROM node_user_state WHERE singleton").Scan(&managed, &settings); err != nil || !managed {
+	var managed, pending bool
+	if err = tx.QueryRow(ctx, "SELECT connection_initialized,connection_endpoints,recovery_pending FROM node_user_state WHERE singleton").Scan(&managed, &settings, &pending); err != nil || !managed {
 		return node.Operation{}, node.ErrUnavailable
 	}
-	if settings != nil {
-		var v node.VLESS
-		if json.Unmarshal(settings, &v) != nil {
-			return node.Operation{}, node.ErrUnavailable
-		}
-		if v.Port != c.ListenPort || v.Reality.Destination != c.Reality.Destination || !slices.Equal(v.Reality.ServerNames, c.Reality.ServerNames) {
-			return node.Operation{}, node.ErrConflict
-		}
-	} else {
-		v, err := c.NewSettings()
-		if err != nil {
-			return node.Operation{}, err
-		}
-		settings, err = json.Marshal(v)
-		if err != nil {
-			return node.Operation{}, node.ErrUnavailable
-		}
-		if _, err = tx.Exec(ctx, "UPDATE node_user_state SET connection_settings=$1 WHERE singleton", settings); err != nil {
-			return node.Operation{}, node.ErrUnavailable
-		}
+	if pending {
+		return node.Operation{}, node.ErrConflict
+	}
+	current, err := decodeEndpoints(settings)
+	if err != nil {
+		return node.Operation{}, err
+	}
+	v, err := change(current)
+	if err != nil {
+		return node.Operation{}, err
+	}
+	settings, err = encodeEndpoints(v)
+	if err != nil {
+		return node.Operation{}, node.ErrUnavailable
 	}
 	if revision == int64(1<<63-1) {
 		return node.Operation{}, node.ErrUnavailable
 	}
 	revision++
-	if _, err = tx.Exec(ctx, "UPDATE node_user_state SET revision=$1 WHERE singleton", revision); err != nil {
+	if _, err = tx.Exec(ctx, "UPDATE node_user_state SET revision=$1,connection_endpoints=$2 WHERE singleton", revision, settings); err != nil {
 		return node.Operation{}, node.ErrUnavailable
 	}
-	if _, err = tx.Exec(ctx, "INSERT INTO node_user_operations(revision,idempotency_key,request_hash,state) VALUES($1,$2,$3,'queued')", revision, c.Key, hash[:]); err != nil {
+	if _, err = tx.Exec(ctx, "INSERT INTO node_user_operations(revision,idempotency_key,request_hash,state) VALUES($1,$2,$3,'queued')", revision, key, hash[:]); err != nil {
 		return node.Operation{}, sanitized(err)
 	}
 	if err = tx.Commit(ctx); err != nil {

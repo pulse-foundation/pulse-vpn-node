@@ -119,6 +119,71 @@ func (*managedAPIRuntime) SweepRevoked(context.Context, []string) (int, error) {
 func (*managedAPIRuntime) ApplyState(context.Context, *node.VLESS) error       { return nil }
 func (*managedAPIRuntime) ReservedPorts() []int                                { return []int{19090} }
 
+func TestEndpointsAPI(t *testing.T) {
+	c := node.XHTTPChange{Enabled: true, ListenPort: 8444, Transport: node.XHTTPTransport{Type: "xhttp", Mode: "auto", Path: "/test/"}}
+	settings, err := c.Settings(connectionSettings())
+	if err != nil {
+		t.Fatal(err)
+	}
+	store := &endpointStore{snapshot: node.UserSnapshot{Connection: settings, Revision: 3, Managed: true}}
+	manager := node.NewUserManager(store, &managedAPIRuntime{}, 8080)
+	handler := NewWithUsers("token", true, func(context.Context) (string, error) { return "version", nil }, manager)
+	request := func(method, path, body, key string) *httptest.ResponseRecorder {
+		req := httptest.NewRequest(method, "/api/v1/"+path, strings.NewReader(body))
+		req.Header.Set("Authorization", "Bearer token")
+		if key != "" {
+			req.Header.Set("Idempotency-Key", key)
+		}
+		out := httptest.NewRecorder()
+		handler.ServeHTTP(out, req)
+		return out
+	}
+	response := request("GET", "connection/endpoints", "", "")
+	var view node.EndpointsView
+	if response.Code != 200 || json.Unmarshal(response.Body.Bytes(), &view) != nil || view.Revision != 3 || view.AppliedRevision != 0 || len(view.Endpoints) != 2 || view.Endpoints[1].Transport.Flow != "" || view.Endpoints[0].Transport.Flow != node.VisionFlow {
+		t.Fatal("invalid public endpoint set")
+	}
+	for _, secret := range []string{"privateKey", "destination", "uuid", settings.Reality.PrivateKey, settings.XHTTP.Reality.PrivateKey} {
+		if strings.Contains(response.Body.String(), secret) {
+			t.Fatal("private material exposed")
+		}
+	}
+	body := `{"expectedRevision":3,"enabled":false,"listenPort":8444,"transport":{"type":"xhttp","mode":"auto","path":"/test/"}}`
+	for _, tc := range []struct {
+		body, key string
+		code      int
+	}{
+		{body, "disable", 202}, {body, "", 400}, {strings.Replace(body, "false", "null", 1), "missing", 400},
+		{strings.Replace(body, "8444", "8080", 1), "reserved", 400}, {strings.Replace(body, "8444", "19090", 1), "reserved", 400},
+		{strings.Replace(body, "8444", "8443", 1), "overlap", 400}, {strings.Replace(body, "/test/", "/../", 1), "path", 400},
+		{strings.Replace(body, "auto", "stream-up", 1), "mode", 400}, {strings.Replace(body, `"mode"`, `"flow":"vision","mode"`, 1), "flow", 400},
+		{strings.Replace(body, `"mode"`, `"host":"test","mode"`, 1), "host", 400}, {body + "{}", "trailing", 400},
+	} {
+		out := request("PUT", "connection/endpoints/xhttp", tc.body, tc.key)
+		if out.Code != tc.code || tc.code == 202 && out.Header().Get("Location") != "/api/v1/operations/4" {
+			t.Fatalf("endpoint request %s: got %d want %d", tc.key, out.Code, tc.code)
+		}
+	}
+}
+
+type endpointStore struct {
+	managedAPIStore
+	snapshot node.UserSnapshot
+}
+
+func (s *endpointStore) Snapshot(context.Context) (node.UserSnapshot, error) { return s.snapshot, nil }
+
+func (s *managedAPIStore) ChangeXHTTP(context.Context, node.XHTTPChange) (node.Operation, error) {
+	return node.Operation{}, node.ErrConflict
+}
+
+func (s *endpointStore) ChangeXHTTP(_ context.Context, c node.XHTTPChange) (node.Operation, error) {
+	if _, err := c.Settings(s.snapshot.Connection); err != nil {
+		return node.Operation{}, err
+	}
+	return node.Operation{Revision: 4, State: "queued"}, nil
+}
+
 func TestManagedIdleConnectionAPI(t *testing.T) {
 	manager := node.NewUserManager(&managedAPIStore{}, &managedAPIRuntime{}, 18080)
 	handler := NewWithServices("token", false, func(context.Context) (string, error) { return "version", nil }, Services{Users: manager})
@@ -145,7 +210,7 @@ func TestManagedIdleConnectionAPI(t *testing.T) {
 		}
 		if tc.path == "/api/v1/status" {
 			var status Status
-			if json.Unmarshal(out.Body.Bytes(), &status) != nil || status.Status != "ready" || status.VPNConfigured || !status.Capabilities.ConnectionCreate || !status.Capabilities.UserDelete || !status.Capabilities.UserRotate {
+			if json.Unmarshal(out.Body.Bytes(), &status) != nil || status.Status != "ready" || status.VPNConfigured || status.Capabilities.ConnectionEndpointsVersion != 1 || !status.Capabilities.ConnectionCreate || !status.Capabilities.UserDelete || !status.Capabilities.UserRotate {
 				t.Fatal("idle status or managed capabilities incorrect")
 			}
 		}

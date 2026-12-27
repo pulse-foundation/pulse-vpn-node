@@ -40,10 +40,10 @@ func TestManagedIdleConnectionPersistenceAndSingleton(t *testing.T) {
 	}
 	originalKey := snapshot.Connection.Reality.PrivateKey
 	c = connectionRequest(2, "same-settings")
-	if _, err = s.CreateConnection(ctx, c); err != nil {
-		t.Fatal("identical create failed")
+	if _, err = s.CreateConnection(ctx, c); !errors.Is(err, node.ErrConflict) {
+		t.Fatal("second create accepted")
 	}
-	c = connectionRequest(3, "conflict")
+	c = connectionRequest(2, "conflict")
 	c.ListenPort = 9443
 	if _, err = s.CreateConnection(ctx, c); !errors.Is(err, node.ErrConflict) {
 		t.Fatal("divergent singleton create accepted")
@@ -54,10 +54,10 @@ func TestManagedIdleConnectionPersistenceAndSingleton(t *testing.T) {
 	}
 	defer other.Close()
 	snapshot, err = other.InitializeManaged(ctx, nil)
-	if err != nil || snapshot.Connection == nil || snapshot.Connection.Reality.PrivateKey != originalKey || snapshot.Revision != 3 {
+	if err != nil || snapshot.Connection == nil || snapshot.Connection.Reality.PrivateKey != originalKey || snapshot.Revision != 2 {
 		t.Fatal("restart lost configured state or changed key")
 	}
-	c = connectionRequest(2, "stale")
+	c = connectionRequest(1, "stale")
 	if _, err = other.CreateConnection(ctx, c); !errors.Is(err, node.ErrConflict) {
 		t.Fatal("stale create accepted")
 	}
@@ -219,7 +219,7 @@ func TestConnectionAndUsersShareRevisionConflict(t *testing.T) {
 }
 
 func TestLifecycleOperationFailureRollsBackAllIntent(t *testing.T) {
-	for _, kind := range []string{"connection", "delete", "rotate"} {
+	for _, kind := range []string{"connection", "xhttp", "delete", "rotate"} {
 		t.Run(kind, func(t *testing.T) {
 			s, _ := testStore(t)
 			ctx := context.Background()
@@ -246,6 +246,8 @@ func TestLifecycleOperationFailureRollsBackAllIntent(t *testing.T) {
 			}
 			if kind == "connection" {
 				_, err = s.CreateConnection(ctx, connectionRequest(revision, "reject"))
+			} else if kind == "xhttp" {
+				_, err = s.ChangeXHTTP(ctx, xhttpRequest(revision, "reject", true))
 			} else {
 				change := node.UserChange{Kind: kind, Key: "reject", Name: "alice", ExpectedRevision: revision}
 				if kind == "rotate" {
@@ -257,7 +259,7 @@ func TestLifecycleOperationFailureRollsBackAllIntent(t *testing.T) {
 				t.Fatal("operation constraint did not reject mutation")
 			}
 			after, err := s.Snapshot(ctx)
-			if err != nil || after.Revision != before.Revision || (after.Connection == nil) != (before.Connection == nil) || len(after.Users) != len(before.Users) || len(after.RevokedNames) != 0 {
+			if err != nil || after.Revision != before.Revision || (after.Connection == nil) != (before.Connection == nil) || after.Connection != nil && after.Connection.XHTTP != nil || len(after.Users) != len(before.Users) || len(after.RevokedNames) != 0 {
 				t.Fatal("failed operation left partial intent")
 			}
 			if kind != "connection" && (after.Users[0].UUID != before.Users[0].UUID || after.Users[0].RuntimeName != before.Users[0].RuntimeName || !after.Users[0].Enabled) {

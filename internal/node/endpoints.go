@@ -1,0 +1,150 @@
+package node
+
+import (
+	"context"
+	"regexp"
+	"slices"
+	"strings"
+)
+
+const EndpointsVersion = 1
+const RawID = "raw"
+const XHTTPID = "xhttp"
+
+type XHTTPTransport struct {
+	Type string `json:"type"`
+	Mode string `json:"mode"`
+	Path string `json:"path"`
+}
+
+type XHTTP struct {
+	ID         string         `json:"id"`
+	Enabled    bool           `json:"enabled"`
+	ListenPort int            `json:"listenPort"`
+	Transport  XHTTPTransport `json:"transport"`
+	Reality    Reality        `json:"reality"`
+}
+
+type XHTTPChange struct {
+	Key              string         `json:"-"`
+	ExpectedRevision int64          `json:"expectedRevision"`
+	Enabled          bool           `json:"enabled"`
+	ListenPort       int            `json:"listenPort"`
+	Transport        XHTTPTransport `json:"transport"`
+}
+
+var pathPattern = regexp.MustCompile(`^/([a-zA-Z0-9_-]+/)+$`)
+
+func (v VLESS) validateXHTTP() error {
+	x := v.XHTTP
+	if x.ID != XHTTPID || x.ListenPort == v.Port || x.Transport.Type != XHTTPID || x.Transport.Mode != "auto" || len(x.Transport.Path) > 128 || !pathPattern.MatchString(x.Transport.Path) {
+		return ErrInvalid
+	}
+	if x.Reality.Destination != v.Reality.Destination || !slices.Equal(x.Reality.ServerNames, v.Reality.ServerNames) {
+		return ErrInvalid
+	}
+	for _, raw := range v.Reality.ShortIDs {
+		for _, id := range x.Reality.ShortIDs {
+			if strings.TrimRight(strings.ToLower(raw), "0") == strings.TrimRight(strings.ToLower(id), "0") {
+				return ErrInvalid
+			}
+		}
+	}
+	other := x.listener(v.Listen)
+	if other.Validate() != nil {
+		return ErrInvalid
+	}
+	a, err := v.Reality.publicKey()
+	if err != nil {
+		return ErrInvalid
+	}
+	b, err := x.Reality.publicKey()
+	if err != nil || a == b {
+		return ErrInvalid
+	}
+	return nil
+}
+
+func (x XHTTP) listener(listen string) VLESS {
+	return VLESS{Listen: listen, Port: x.ListenPort, Reality: x.Reality}
+}
+
+func (c XHTTPChange) Settings(current *VLESS) (*VLESS, error) {
+	if current == nil || (!c.Enabled && current.XHTTP == nil) {
+		return nil, ErrConflict
+	}
+	v := *current
+	x := XHTTP{ID: XHTTPID, Enabled: c.Enabled, ListenPort: c.ListenPort, Transport: c.Transport}
+	if current.XHTTP == nil {
+		var err error
+		x.Reality, err = newReality(v.Reality.Destination, v.Reality.ServerNames)
+		if err != nil {
+			return nil, err
+		}
+	} else {
+		x.Reality = current.XHTTP.Reality
+	}
+	v.XHTTP = &x
+	if v.Validate() != nil {
+		return nil, ErrInvalid
+	}
+	if current.XHTTP != nil && current.XHTTP.Enabled && (c.ListenPort != current.XHTTP.ListenPort || c.Transport != current.XHTTP.Transport) {
+		return nil, ErrConflict
+	}
+	return &v, nil
+}
+
+type Endpoint struct {
+	ID      string `json:"id"`
+	Enabled bool   `json:"enabled"`
+	Connection
+}
+
+type EndpointsView struct {
+	SchemaVersion   int        `json:"schemaVersion"`
+	Revision        int64      `json:"revision"`
+	AppliedRevision int64      `json:"appliedRevision"`
+	Endpoints       []Endpoint `json:"endpoints"`
+}
+
+func (m *UserManager) Endpoints(ctx context.Context) (EndpointsView, error) {
+	if !m.Managed() {
+		return EndpointsView{}, ErrUnavailable
+	}
+	applied := m.Status().AppliedRevision
+	snapshot, err := m.store.Snapshot(ctx)
+	if err != nil {
+		return EndpointsView{}, err
+	}
+	view := EndpointsView{SchemaVersion: EndpointsVersion, Revision: snapshot.Revision, AppliedRevision: applied, Endpoints: []Endpoint{}}
+	v := snapshot.Connection
+	if v == nil {
+		return view, nil
+	}
+	raw, err := DescribeConnection(v)
+	if err != nil {
+		return EndpointsView{}, ErrUnavailable
+	}
+	view.Endpoints = append(view.Endpoints, Endpoint{ID: RawID, Enabled: true, Connection: *raw})
+	if x := v.XHTTP; x != nil {
+		listener := x.listener(v.Listen)
+		desc, err := DescribeConnection(&listener)
+		if err != nil {
+			return EndpointsView{}, ErrUnavailable
+		}
+		desc.Transport = ConnectionTransport{Type: XHTTPID, Mode: x.Transport.Mode, Path: x.Transport.Path}
+		view.Endpoints = append(view.Endpoints, Endpoint{ID: XHTTPID, Enabled: x.Enabled, Connection: *desc})
+	}
+	return view, nil
+}
+
+func (m *UserManager) ChangeXHTTP(ctx context.Context, c XHTTPChange) (Operation, error) {
+	store, ok := m.store.(ManagedStore)
+	if !ok {
+		return Operation{}, ErrUnavailable
+	}
+	if err := m.validatePort(c.ListenPort); err != nil {
+		return Operation{}, err
+	}
+	return store.ChangeXHTTP(ctx, c)
+}

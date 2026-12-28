@@ -22,6 +22,7 @@ const nodeImage = "pulse-vpn-node:integration-test"
 var buildVersion = flag.String("build-version", "dev", "version embedded before verification")
 var buildCommit = flag.String("build-commit", "unknown", "commit embedded before verification")
 
+var trafficProbeFlows = flag.Int("traffic-probe-flows", 0, "measure short TCP flows per transport (1-10000, 0 disables)")
 var prebuilt = flag.Bool("images-prebuilt", false, "require existing node, helper and check images instead of building")
 var cases = []struct{ name, project string }{
 	{"Init", "pulse-vpn-node-init-test"},

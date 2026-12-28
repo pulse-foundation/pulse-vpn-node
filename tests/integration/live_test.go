@@ -6,6 +6,7 @@ import (
 	"bufio"
 	"context"
 	"io"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -17,7 +18,11 @@ func (l *lab) live(t *testing.T, name string) {
 	t.Helper()
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Minute)
 	defer cancel()
-	cmd := l.command(ctx, l.args("run", "--rm", "--no-deps", "-T", "-e", "REALITY_TEST_TARGET_IP="+l.targetIP(t), "probe", name)...)
+	args := []string{"run", "--rm", "--no-deps", "-T", "-e", "REALITY_TEST_TARGET_IP=" + l.targetIP(t)}
+	if name == "transport-live" && *trafficProbeFlows > 0 {
+		args = append(args, "-e", "TRAFFIC_PROBE_FLOWS="+strconv.Itoa(*trafficProbeFlows))
+	}
+	cmd := l.command(ctx, l.args(append(args, "probe", name)...)...)
 	cmd.Stderr = io.Discard
 	stdout, err := cmd.StdoutPipe()
 	need(t, err == nil, "cannot read live probe")

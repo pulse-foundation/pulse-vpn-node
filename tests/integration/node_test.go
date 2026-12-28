@@ -9,6 +9,7 @@ import (
 )
 
 func TestNode(t *testing.T) {
+	need(t, *trafficProbeFlows >= 0 && *trafficProbeFlows <= 10000, "invalid traffic probe flow count")
 	s := newSuite(t)
 	if !t.Run("Compose", s.checkCompose) {
 		return
@@ -122,6 +123,9 @@ func (l *lab) managed(t *testing.T, kind string) {
 	need(t, l.coreIdentity(t) == identity, "Mihomo PID/start time changed during live checks")
 	l.restart(t)
 	l.probe(t, probe+"-persist")
+	if kind == "Traffic" {
+		l.trafficAccuracy(t, "raw")
+	}
 	t.Log("unchanged core across live operations and persistent state after restart verified")
 }
 

@@ -155,6 +155,9 @@ func transportTraffic() error {
 		return err
 	}
 	fmt.Println("PASS: exact asymmetric payload deltas over XHTTP, no double count after SQL outage")
+	if os.Getenv("TRAFFIC_PROBE_FLOWS") != "" {
+		return trafficAccuracy("xhttp")
+	}
 	return nil
 }
 

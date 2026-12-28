@@ -17,6 +17,9 @@ import (
 )
 
 type trafficUser struct {
+	Live *struct {
+		ObservedAt time.Time `json:"observedAt"`
+	} `json:"live"`
 	Hysteria2 *struct {
 		Upload   string `json:"uploadBytes"`
 		Download string `json:"downloadBytes"`
@@ -28,6 +31,7 @@ type trafficUser struct {
 	Download string `json:"downloadBytes"`
 }
 type trafficSnapshot struct {
+	Hysteria2ObservedAt *time.Time    `json:"hysteria2ObservedAt"`
 	AccountingEpoch     string        `json:"accountingEpoch"`
 	AccountingSequence  string        `json:"accountingSequence"`
 	Approximate         bool          `json:"approximate"`

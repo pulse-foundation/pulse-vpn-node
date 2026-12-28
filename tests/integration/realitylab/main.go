@@ -74,6 +74,8 @@ func main() {
 		err = serveTarget()
 	case "target-health":
 		err = targetHealth()
+	case "traffic-raw", "traffic-anytls":
+		err = trafficAccuracy(strings.TrimPrefix(os.Args[1], "traffic-"))
 	case "traffic-live":
 		err = liveTraffic()
 	case "traffic-persist":

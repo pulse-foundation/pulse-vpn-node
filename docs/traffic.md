@@ -158,3 +158,34 @@ The disposable lab uses PostgreSQL and pinned Mihomo server/clients on internal 
 synthetic identities and local targets. It checks directional TCP/UDP accounting, independent users,
 repeated reads/polls, database failure/recovery, disabled-user retention and container restart.
 No existing VPN profile, production server, public target or host-published test port is used.
+
+### Measuring short TCP exchanges
+
+Use the same isolated lab to compare completed transfers with persisted user totals on RAW,
+XHTTP and AnyTLS. The optional flag takes 1–10,000 sequential connections per transport
+and defaults to zero (disabled).
+
+```sh
+go test -tags=integration -count=1 -timeout=30m -v ./tests/integration -run '^TestNode/(Traffic|Transport|AnyTLS)$' -traffic-probe-flows=240
+```
+
+Each exchange uploads 4,104 bytes including the target's eight-byte length header and
+downloads 16,384 verified bytes. The probe first requires exact counts with a connection
+held open. It then measures a second exchange on that connection followed by immediate
+close (`tail`), and a series of fresh connections closed after one exchange each (`short`).
+The report gives elapsed transfer time and accounted/sent bytes per direction. It compares
+settled API totals before and after each phase, checks the other user and requires unchanged
+accounting epoch, reset count and fresh Hysteria 2 subtotals when enabled. Each phase waits
+for three new Mihomo observations with equal totals. The user's `live.observedAt` identifies
+these polls even when Hysteria 2 advances the combined timestamp. Only persisted totals
+supply the byte counts.
+
+The result depends on how the transfers overlap actual collector polls. Repeat the run to
+compare samples. Missing bytes are reported even when the probe passes. A failed transfer,
+overcount or unexpected change in the other user's totals fails the probe. The measurement
+covers this local TCP workload only.
+
+Mihomo v1.19.35 serves active trackers through [HTTP and WebSocket connections](https://github.com/MetaCubeX/mihomo/blob/v1.19.35/hub/route/connections.go).
+The [upstream proposal #3127](https://github.com/MetaCubeX/mihomo/pull/3127) changes WebSocket
+snapshots only. Node polls HTTP. The proposed stream includes closed trackers without a
+closed marker, so using these entries as active connections would inflate live counts.

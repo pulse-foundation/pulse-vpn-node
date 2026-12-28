@@ -73,4 +73,5 @@ func (l *lab) anyTLS(t *testing.T) {
 	l.restart(t)
 	l.compose(t, "restart", "any-new", "any-other", "hy-other")
 	l.managedProbe(t, "anytls-persist", false)
+	l.trafficAccuracy(t, "anytls")
 }

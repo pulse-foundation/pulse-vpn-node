@@ -1,10 +1,48 @@
 package main
 
 import (
+	"bytes"
 	"encoding/json"
+	"errors"
 	"testing"
+	"testing/synctest"
 	"time"
 )
+
+func TestShortExchangeProgress(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		var output bytes.Buffer
+		failure := errors.New("exchange failed")
+		exchanges := 0
+		err := shortExchanges("xhttp", 15, func() error {
+			exchanges++
+			time.Sleep(10 * time.Second)
+			if exchanges == 12 {
+				return failure
+			}
+			return nil
+		}, &output)
+		if !errors.Is(err, failure) || exchanges != 12 {
+			t.Fatalf("exchanges=%d, error=%v", exchanges, err)
+		}
+		const want = "PROGRESS: traffic accuracy xhttp short exchanges=3/15\n" +
+			"PROGRESS: traffic accuracy xhttp short exchanges=6/15\n" +
+			"PROGRESS: traffic accuracy xhttp short exchanges=9/15\n"
+		if output.String() != want {
+			t.Fatalf("unexpected progress: %q", output.String())
+		}
+	})
+}
+
+func TestShortExchangesFinishBeforeProgressInterval(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		var output bytes.Buffer
+		err := shortExchanges("xhttp", 10000, func() error { return nil }, &output)
+		if err != nil || output.Len() != 0 {
+			t.Fatalf("progress=%q, error=%v", output.String(), err)
+		}
+	})
+}
 
 func probeFixture(t *testing.T, poll int64) trafficSnapshot {
 	t.Helper()

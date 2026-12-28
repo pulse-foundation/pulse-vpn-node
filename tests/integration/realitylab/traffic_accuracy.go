@@ -3,6 +3,7 @@ package main
 import (
 	"errors"
 	"fmt"
+	"io"
 	"maps"
 	"os"
 	"strconv"
@@ -52,7 +53,7 @@ func trafficAccuracy(protocol string) error {
 		return err
 	}
 	start = time.Now()
-	for i := 0; i < flows; i++ {
+	err = shortExchanges(protocol, flows, func() error {
 		session, err := openTrafficTCP(proxy)
 		if err != nil {
 			return err
@@ -65,9 +66,32 @@ func trafficAccuracy(protocol string) error {
 		if closeErr != nil {
 			return errors.New("cannot close short connection")
 		}
+		return nil
+	}, os.Stdout)
+	if err != nil {
+		return err
 	}
 	_, err = reportAccuracy(protocol, "short", flows, time.Since(start), before)
 	return err
+}
+
+// Leave room in the live coordinator's 100s watchdog for an exchange and the
+// final snapshot. Only completed exchanges can signal progress.
+func shortExchanges(protocol string, flows int, exchange func() error, output io.Writer) error {
+	const interval = 30 * time.Second
+	lastReport := time.Now()
+	for completed := 1; completed <= flows; completed++ {
+		if err := exchange(); err != nil {
+			return err
+		}
+		if time.Since(lastReport) >= interval {
+			if _, err := fmt.Fprintf(output, "PROGRESS: traffic accuracy %s short exchanges=%d/%d\n", protocol, completed, flows); err != nil {
+				return errors.New("cannot report traffic probe progress")
+			}
+			lastReport = time.Now()
+		}
+	}
+	return nil
 }
 
 func probeSubtotals(s trafficSnapshot) map[string][2]string {

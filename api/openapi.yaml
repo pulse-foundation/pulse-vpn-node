@@ -408,6 +408,8 @@ paths:
                 - not:
                     required: [recoveryImport]
                 - required: [recoveryImport, uuid]
+                  properties:
+                    expectedRevision: {type: integer, minimum: 1}
                   not:
                     required: [accessPolicy]
               properties:
@@ -507,7 +509,13 @@ paths:
                 hysteria2Password:
                   $ref: '#/components/schemas/Hysteria2Password'
                 accessPolicy:
-                  $ref: '#/components/schemas/AccessPolicyChange'
+                  allOf:
+                    - $ref: '#/components/schemas/AccessPolicyChange'
+                    - type: object
+                      properties:
+                        renew: {type: boolean, enum: [false]}
+                      not:
+                        required: [recovery]
                 uuid:
                   type: string
                   format: uuid
@@ -1007,6 +1015,7 @@ components:
           type: string
           nullable: true
           format: date-time
+          pattern: 'Z$'
           description: UTC deadline ending in Z, or null for unlimited access
         forceHold: {type: boolean}
         expiryEnforced: {type: boolean}
@@ -1023,7 +1032,7 @@ components:
             controllerUtc: {type: string, format: date-time, pattern: 'Z$'}
       anyOf:
         - properties:
-            policyRevision: {minimum: 1}
+            policyRevision: {type: integer, minimum: 1}
         - properties:
             expiresAt: {type: string, nullable: true, enum: [null]}
             expiryEnforced: {enum: [false]}
@@ -1032,11 +1041,18 @@ components:
       additionalProperties: false
       required: [revision, expiresAt, renew]
       description: Omission preserves existing policy for legacy callers. Revision increases per user, independently of global expectedRevision. A newer renewal clears an expiry latch only after any recovery hold is explicitly released. Rotation requires renew=false, no recovery object and preserves desired enablement.
+      anyOf:
+        - not:
+            required: [recovery]
+        - properties:
+            renew: {type: boolean, enum: [true]}
       properties:
         revision: {type: integer, format: int64, minimum: 1}
         expiresAt:
-          type: [string, 'null']
+          type: string
+          nullable: true
           format: date-time
+          pattern: 'Z$'
           description: UTC deadline ending in Z, or null for unlimited access
         renew:
           type: boolean
@@ -1082,7 +1098,8 @@ components:
               enabled:
                 type: boolean
               expiresAt:
-                type: [string, 'null']
+                type: string
+                nullable: true
                 format: date-time
               policyRevision:
                 type: integer

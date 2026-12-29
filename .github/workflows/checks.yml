@@ -45,6 +45,11 @@ jobs:
           fi
           echo "NODE_VERSION=$version" >> "$GITHUB_ENV"
           echo "NODE_COMMIT=$commit" >> "$GITHUB_ENV"
+      - name: Validate OpenAPI user requests
+        working-directory: scripts/openapi
+        run: |
+          npm ci --ignore-scripts --no-audit --no-fund
+          npm test
       - name: Test release tooling
         run: node --test scripts/release-manifest.test.mjs scripts/scan-image.test.mjs
       - name: Check native Docker platform

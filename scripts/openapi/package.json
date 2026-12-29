@@ -1,0 +1,12 @@
+{
+  "name": "pulse-vpn-node-openapi-tests",
+  "private": true,
+  "scripts": {
+    "test": "node --test openapi.test.mjs"
+  },
+  "devDependencies": {
+    "ajv": "8.20.0",
+    "ajv-formats": "3.0.1",
+    "yaml": "2.9.1"
+  }
+}

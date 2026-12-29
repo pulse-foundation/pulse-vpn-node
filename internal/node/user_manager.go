@@ -134,7 +134,14 @@ func (m *UserManager) View(ctx context.Context) (UsersView, error) {
 	}
 	return UsersView{Recovery: snapshot.Recovery, Revision: snapshot.Revision, Users: snapshot.Users, Runtime: m.Status()}, nil
 }
+func (m *UserManager) RecoveryImportSupported() bool {
+	return m.Managed() && m.AccessPolicySupported()
+}
+
 func (m *UserManager) Change(ctx context.Context, change UserChange) (Operation, error) {
+	if change.RecoveryImport != nil && !m.RecoveryImportSupported() {
+		return Operation{}, ErrUnavailable
+	}
 	if change.Hysteria2Password != "" && !m.Hysteria2Supported() {
 		return Operation{}, ErrInvalid
 	}

@@ -167,6 +167,14 @@ Image builds run formatting, vet, unit tests, race tests and a static build. To 
 docker build --target check -t pulse-vpn-node-check:local .
 ```
 
+The OpenAPI request checks use isolated test dependencies and validate the user PUT and
+credential rotation schemas directly from `api/openapi.yaml`.
+
+```sh
+npm ci --prefix scripts/openapi --ignore-scripts --no-audit --no-fund
+npm test --prefix scripts/openapi
+```
+
 ## GitHub Actions and releases
 
 - PRs and pushes to `main` run the shared verification workflow on native Linux **amd64 and arm64** runners.

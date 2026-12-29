@@ -453,6 +453,13 @@ recovery authorization names the current hold, supplies a newer renewal revision
 controller UTC within 120 seconds of Node time. Manual disable, revocation and expiry still apply.
 The controller must obtain actual trusted clock evidence rather than asserting synchronization.
 
+For a new installation with new connection material, the authenticated controller can use
+[creation-only recovery import](live-users.md#recovery-import-on-a-fresh-installation).
+The same PostgreSQL policy rules protect both paths. Only a planned handover with a verified
+source fence and fresh clock evidence can carry a future deadline without a new hold.
+The destination records its own hold IDs and expiry events. Keep the old credential and
+revocation history at the controller. A new Node has its own traffic epoch and local revisions.
+
 A request ID plus canonical input fingerprint makes an exact restore retry safe after a lost ACK.
 `recovery-status` reports only safe recovery IDs/revisions and held user identities. A durable
 per-user release receipt lets the controller reconcile a lost release ACK; it is not proof that the

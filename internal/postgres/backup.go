@@ -308,7 +308,10 @@ func reconcileRecoveryUsers(ctx context.Context, tx pgx.Tx, intent *RecoveryInte
 	if _, err := tx.Exec(ctx, "UPDATE node_users SET deleted=true,enabled=false,anytls_password=NULL"); err != nil {
 		return node.ErrUnavailable
 	}
-	trusted := intent.ClockSynchronized && !intent.ControllerUTC.IsZero() && time.Since(intent.ControllerUTC).Abs() <= 120*time.Second
+	var now time.Time
+	if intent.ClockSynchronized && freshControllerTime(intent.ControllerUTC) {
+		now = intent.ControllerUTC
+	}
 	for _, u := range intent.Users {
 		var wasFinite, wasExpired bool
 		var oldUUID, oldHash string
@@ -331,14 +334,11 @@ func reconcileRecoveryUsers(ctx context.Context, tx pgx.Tx, intent *RecoveryInte
 		if u.PolicyRevision < oldPolicy {
 			return node.ErrConflict
 		}
-		hold := wasFinite || u.ExpiresAt != nil || u.ForceHold
+		policy := node.RecoveryImport{PolicyRevision: u.PolicyRevision, ExpiresAt: u.ExpiresAt, ForceHold: u.ForceHold, ExpiryEnforced: u.ExpiryEnforced}
+		hold, expiryRevision := recoveryProtection(policy, wasFinite, wasExpired, now, revision)
 		var holdID any
 		if hold {
 			holdID = id
-		}
-		expiryRevision := int64(0)
-		if wasExpired || u.ExpiryEnforced || (trusted && u.ExpiresAt != nil && !intent.ControllerUTC.Before(*u.ExpiresAt)) {
-			expiryRevision = revision
 		}
 		if _, err := tx.Exec(ctx, `INSERT INTO node_users(name,uuid,enabled,deleted,credential_revision,policy_revision,expires_at,expiry_enforced_revision,renewal_revision,recovery_hold_id,recovery_hold_revision)
  VALUES($1,$2,$3,false,$4,$5,$6,$7,0,$8,$5) ON CONFLICT(name) DO UPDATE SET uuid=EXCLUDED.uuid,enabled=EXCLUDED.enabled,deleted=false,credential_revision=EXCLUDED.credential_revision,policy_revision=EXCLUDED.policy_revision,expires_at=EXCLUDED.expires_at,expiry_enforced_revision=EXCLUDED.expiry_enforced_revision,recovery_hold_id=EXCLUDED.recovery_hold_id,recovery_hold_revision=EXCLUDED.recovery_hold_revision`, u.Name, u.UUID, u.Enabled, revision, u.PolicyRevision, u.ExpiresAt, expiryRevision, holdID); err != nil {

@@ -121,6 +121,62 @@ configured REALITY handshake target alone uses explicit `proxy: DIRECT`. Hidden 
 may remain physically open; this is access denial, not proof of transport drain. Approximate traffic totals are available through
 `GET /api/v1/traffic`; see [traffic accounting](traffic.md).
 
+## Recovery import on a fresh installation
+
+Check `capabilities.recoveryImportVersion = 1` on authenticated `GET /api/v1/status`.
+Create the TCP connection and optional Hysteria 2 first. Import each current user with
+`PUT /api/v1/users/{name}`, the latest global `expectedRevision` and a unique
+`Idempotency-Key`. Use the usual creation credentials, including each active protocol's
+password. Issue a separate technical probe as an ordinary new user. The controller must
+exclude revoked identities and provide current intent, including manually disabled users.
+An example for a finite access with uncertain continuity:
+
+```json
+{
+  "expectedRevision": 3,
+  "enabled": true,
+  "uuid": "f47ac10b-58cc-4372-a567-0e02b2c3d479",
+  "recoveryImport": {
+    "policyRevision": 7,
+    "expiresAt": "2030-01-01T10:00:00Z",
+    "forceHold": false,
+    "expiryEnforced": false
+  }
+}
+```
+
+All four import fields are required. Use `expiresAt: null` for unlimited access. A finite
+deadline or enforced expiry requires a positive policy revision. Do not combine this object
+with `accessPolicy`. A matching retry returns the original operation, including after restart
+or after the clock evidence ages out. A different payload under the same key, a stale
+revision or an existing name (including a deleted identity) returns 409. Invalid input
+returns 400. Each import commits one user, its credentials, policy, protection and queued
+operation atomically. Keep the candidate private until the entire set is verified.
+
+Without continuity every finite access receives a recovery hold. For a planned handover,
+the authenticated controller may add `recoveryImport.continuity` only after fencing the
+source, reading its final policy and verifying the absence of an unobserved expiry or hold:
+
+```json
+{"sourceFenced":true,"clockSynchronized":true,"controllerUtc":"2026-01-01T10:00:00Z"}
+```
+
+Supply current UTC within 120 seconds of Node time. The destination cannot independently
+verify the remote fence. A planned import with valid evidence preserves a future deadline
+without imposing a hold. Any explicit `forceHold`, previously enforced expiry or deadline
+already reached takes priority. Expiry creates a durable latch and a retained event.
+The controller must supply `forceHold` for unresolved protection even if the latest deadline
+is unlimited. Disabled intent stays disabled.
+
+Poll the operation, then compare the latest desired and applied revisions, identities,
+deadlines, policy revisions, enabled states, holds and latch revisions on `GET /api/v1/users`.
+Verify again after restarting the agent. A held user reports a new `recoveryHoldId` and
+the policy floor `recoveryHoldRevision` (omitted for zero). The local `credentialRevision`
+is the creation operation's revision. An ordinary renewal retains the hold and latch.
+Release requires a newer explicit `accessPolicy` renewal naming that hold in
+`accessPolicy.recovery`, with fresh synchronized UTC. Check the release receipt and
+verified runtime before publishing. See [recovery](architecture.md#privileged-backup-and-recovery).
+
 ## Public connection descriptor
 
 `GET /api/v1/connection` uses the same bearer authentication and `Cache-Control: no-store`

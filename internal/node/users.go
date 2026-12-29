@@ -91,6 +91,7 @@ func (s UserSnapshot) Revoked() []string {
 // explicit rotation, omitted for enable/disable and deletion. Retired UUIDs are
 // never reused; rotation preserves enabled state and accounting.
 type UserChange struct {
+	RecoveryImport    *RecoveryImport
 	AnyTLSPassword    string
 	Hysteria2Password string
 	AccessPolicy      *AccessPolicyChange
@@ -101,6 +102,23 @@ type UserChange struct {
 	Enabled           bool
 	ExpectedRevision  int64
 }
+
+// RecoveryImport is creation-only. Missing continuity means the source could
+// have latched a finite deadline after the controller's last observation.
+type RecoveryImport struct {
+	PolicyRevision int64               `json:"policyRevision"`
+	ExpiresAt      *time.Time          `json:"expiresAt"`
+	ForceHold      bool                `json:"forceHold"`
+	ExpiryEnforced bool                `json:"expiryEnforced"`
+	Continuity     *RecoveryContinuity `json:"continuity,omitempty"`
+}
+
+type RecoveryContinuity struct {
+	SourceFenced      bool      `json:"sourceFenced"`
+	ClockSynchronized bool      `json:"clockSynchronized"`
+	ControllerUTC     time.Time `json:"controllerUtc"`
+}
+
 type Operation struct {
 	Revision int64  `json:"revision"`
 	State    string `json:"state"`

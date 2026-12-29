@@ -68,6 +68,7 @@ func userRoutes(mux *http.ServeMux, manager *node.UserManager) {
 			return
 		}
 		body := struct {
+			RecoveryImport    json.RawMessage `json:"recoveryImport"`
 			AccessPolicy      json.RawMessage `json:"accessPolicy"`
 			AnyTLSPassword    json.RawMessage `json:"anytlsPassword"`
 			Hysteria2Password json.RawMessage `json:"hysteria2Password"`
@@ -89,6 +90,11 @@ func userRoutes(mux *http.ServeMux, manager *node.UserManager) {
 		}
 		ctx, cancel := context.WithTimeout(r.Context(), 2*time.Second)
 		defer cancel()
+		recovery, err := decodeRecoveryImport(body.RecoveryImport)
+		if err != nil || recovery != nil && (body.AccessPolicy != nil || body.UUID == "") {
+			userError(w, node.ErrInvalid)
+			return
+		}
 		policy, err := decodeAccessPolicy(body.AccessPolicy)
 		if err != nil {
 			userError(w, err)
@@ -104,7 +110,7 @@ func userRoutes(mux *http.ServeMux, manager *node.UserManager) {
 			userError(w, err)
 			return
 		}
-		operation, err := manager.Change(ctx, node.UserChange{AccessPolicy: policy, AnyTLSPassword: anytls, Hysteria2Password: password, Key: r.Header.Get("Idempotency-Key"), Name: r.PathValue("name"), UUID: body.UUID, Enabled: *body.Enabled, ExpectedRevision: *body.ExpectedRevision})
+		operation, err := manager.Change(ctx, node.UserChange{RecoveryImport: recovery, AccessPolicy: policy, AnyTLSPassword: anytls, Hysteria2Password: password, Key: r.Header.Get("Idempotency-Key"), Name: r.PathValue("name"), UUID: body.UUID, Enabled: *body.Enabled, ExpectedRevision: *body.ExpectedRevision})
 		if err != nil {
 			userError(w, err)
 			return
@@ -222,19 +228,67 @@ func decodeAccessPolicy(raw json.RawMessage) (*node.AccessPolicyChange, error) {
 	if decoder.Decode(&body) != nil || body.Revision == nil || *body.Revision < 1 || len(body.ExpiresAt) == 0 || body.Renew == nil {
 		return nil, node.ErrInvalid
 	}
-	var deadline *time.Time
-	if string(body.ExpiresAt) != "null" {
-		var value string
-		if json.Unmarshal(body.ExpiresAt, &value) != nil || !strings.HasSuffix(value, "Z") {
-			return nil, node.ErrInvalid
-		}
-		t, err := time.Parse(time.RFC3339Nano, value)
-		if err != nil {
-			return nil, node.ErrInvalid
-		}
-		deadline = &t
+	deadline, err := decodeDeadline(body.ExpiresAt)
+	if err != nil {
+		return nil, err
 	}
 	return &node.AccessPolicyChange{Revision: *body.Revision, ExpiresAt: deadline, Renew: *body.Renew, Recovery: body.Recovery}, nil
+}
+
+func decodeDeadline(raw json.RawMessage) (*time.Time, error) {
+	if string(raw) == "null" {
+		return nil, nil
+	}
+	var value string
+	if json.Unmarshal(raw, &value) != nil || !strings.HasSuffix(value, "Z") {
+		return nil, node.ErrInvalid
+	}
+	t, err := time.Parse(time.RFC3339Nano, value)
+	if err != nil {
+		return nil, node.ErrInvalid
+	}
+	return &t, nil
+}
+
+func decodeRecoveryImport(raw json.RawMessage) (*node.RecoveryImport, error) {
+	if raw == nil {
+		return nil, nil
+	}
+	var body struct {
+		PolicyRevision *int64          `json:"policyRevision"`
+		ExpiresAt      json.RawMessage `json:"expiresAt"`
+		ForceHold      *bool           `json:"forceHold"`
+		ExpiryEnforced *bool           `json:"expiryEnforced"`
+		Continuity     json.RawMessage `json:"continuity"`
+	}
+	decoder := json.NewDecoder(strings.NewReader(string(raw)))
+	decoder.DisallowUnknownFields()
+	if decoder.Decode(&body) != nil || body.PolicyRevision == nil || body.ForceHold == nil || body.ExpiryEnforced == nil {
+		return nil, node.ErrInvalid
+	}
+	deadline, err := decodeDeadline(body.ExpiresAt)
+	if err != nil {
+		return nil, err
+	}
+	recovery := &node.RecoveryImport{PolicyRevision: *body.PolicyRevision, ExpiresAt: deadline, ForceHold: *body.ForceHold, ExpiryEnforced: *body.ExpiryEnforced}
+	if body.Continuity != nil {
+		var continuity struct {
+			SourceFenced      bool            `json:"sourceFenced"`
+			ClockSynchronized bool            `json:"clockSynchronized"`
+			ControllerUTC     json.RawMessage `json:"controllerUtc"`
+		}
+		decoder = json.NewDecoder(strings.NewReader(string(body.Continuity)))
+		decoder.DisallowUnknownFields()
+		if decoder.Decode(&continuity) != nil || !continuity.SourceFenced || !continuity.ClockSynchronized {
+			return nil, node.ErrInvalid
+		}
+		utc, err := decodeDeadline(continuity.ControllerUTC)
+		if err != nil || utc == nil {
+			return nil, node.ErrInvalid
+		}
+		recovery.Continuity = &node.RecoveryContinuity{SourceFenced: true, ClockSynchronized: true, ControllerUTC: *utc}
+	}
+	return recovery, nil
 }
 
 func decodePassword(raw json.RawMessage) (string, error) {

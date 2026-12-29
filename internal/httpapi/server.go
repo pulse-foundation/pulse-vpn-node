@@ -22,6 +22,7 @@ type Status struct {
 }
 
 type Capabilities struct {
+	RecoveryImportVersion      int      `json:"recoveryImportVersion,omitempty"`
 	Hysteria2Version           int      `json:"hysteria2Version,omitempty"`
 	Hysteria2Ready             *bool    `json:"hysteria2Ready,omitempty"`
 	TCPProtocols               []string `json:"tcpProtocols,omitempty"`
@@ -97,6 +98,9 @@ func NewWithServices(token string, vpnConfigured bool, check func(context.Contex
 			}
 		}
 
+		if managed && services.Users.RecoveryImportSupported() {
+			status.Capabilities.RecoveryImportVersion = 1
+		}
 		if managed && services.Users.TCPSupported() {
 			status.Capabilities.TCPProtocolVersion = node.TCPProtocolVersion
 			status.Capabilities.TCPProtocols = []string{node.ProtocolVLESS, node.ProtocolAnyTLS}

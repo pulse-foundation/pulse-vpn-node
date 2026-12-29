@@ -329,6 +329,11 @@ func (s *Store) Change(ctx context.Context, c node.UserChange) (node.Operation, 
 			return node.Operation{}, node.ErrInvalid
 		}
 	}
+	if c.RecoveryImport != nil {
+		if c.Kind != "" || c.UUID == "" || c.AccessPolicy != nil || c.ExpectedRevision < 1 || !validRecoveryImport(c.RecoveryImport) {
+			return node.Operation{}, node.ErrInvalid
+		}
+	}
 	// Explicit fields make the durable hash independent of future domain fields.
 	body, err := json.Marshal(struct {
 		Name, UUID       string
@@ -351,19 +356,29 @@ func (s *Store) Change(ctx context.Context, c node.UserChange) (node.Operation, 
 	if c.AnyTLSPassword != "" {
 		body = append(append(body, "\nanytls:"...), c.AnyTLSPassword...)
 	}
+	if c.RecoveryImport != nil {
+		policy, err := json.Marshal(c.RecoveryImport)
+		if err != nil {
+			return node.Operation{}, node.ErrInvalid
+		}
+		body = append(append(body, "\nrecoveryImport:"...), policy...)
+	}
 	hash := sha256.Sum256(body)
 	return s.change(ctx, c.Key, c.ExpectedRevision, hash, func(ctx context.Context, tx pgx.Tx, revision int64) error {
 		// A user intent cannot be verified applied without a connection. Idle nodes
 		// expose reads/revisions so callers can create the singleton first.
-		var idle bool
-		if err = tx.QueryRow(ctx, "SELECT connection_initialized AND tcp_connection IS NULL FROM node_user_state WHERE singleton").Scan(&idle); err != nil {
+		var managed, idle bool
+		if err = tx.QueryRow(ctx, "SELECT connection_initialized, tcp_connection IS NULL FROM node_user_state WHERE singleton").Scan(&managed, &idle); err != nil {
 			return node.ErrUnavailable
 		}
-		if idle {
+		if (managed && idle) || (!managed && c.RecoveryImport != nil) {
 			return node.ErrConflict
 		}
 		if err := changeUser(ctx, tx, c, revision); err != nil {
 			return err
+		}
+		if c.RecoveryImport != nil {
+			return applyRecoveryImport(ctx, tx, c, revision)
 		}
 		if c.AccessPolicy != nil {
 			if err := changeAccessPolicy(ctx, tx, c); err != nil {

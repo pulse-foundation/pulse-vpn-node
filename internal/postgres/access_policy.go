@@ -29,7 +29,7 @@ func changeAccessPolicy(ctx context.Context, tx pgx.Tx, c node.UserChange) error
 		return err
 	}
 	_, err = tx.Exec(ctx, `UPDATE node_users SET activation_revision=CASE WHEN $4 AND (expiry_enforced_revision>0 OR recovery_hold_id IS NOT NULL OR expires_at<=now()) THEN $5 ELSE activation_revision END,policy_revision=$2,expires_at=$3,renewal_revision=CASE WHEN $4 THEN $2 ELSE renewal_revision END,
- expiry_enforced_revision=CASE WHEN $4 THEN 0 WHEN expiry_enforced_revision>0 THEN $5 ELSE 0 END,
+ expiry_enforced_revision=CASE WHEN $4 AND (recovery_hold_id IS NULL OR $6) THEN 0 WHEN expiry_enforced_revision>0 THEN $5 ELSE 0 END,
  released_recovery_hold_id=CASE WHEN $6 THEN recovery_hold_id ELSE released_recovery_hold_id END,recovery_release_policy_revision=CASE WHEN $6 THEN $2 ELSE recovery_release_policy_revision END,
  recovery_hold_id=CASE WHEN $6 THEN NULL ELSE recovery_hold_id END,recovery_hold_revision=CASE WHEN $6 THEN 0 ELSE recovery_hold_revision END WHERE name=$1`, c.Name, policy.Revision, policy.ExpiresAt, policy.Renew, c.ExpectedRevision+1, clearHold)
 	if err != nil {
@@ -145,7 +145,7 @@ func authorizeRecoveryRelease(ctx context.Context, tx pgx.Tx, c node.UserChange)
 		return false, nil
 	}
 	r := p.Recovery
-	if c.Kind != "" || !p.Renew || !uuidPattern.MatchString(r.HoldID) || !r.ClockSynchronized || r.ControllerUTC.IsZero() || time.Since(r.ControllerUTC).Abs() > 120*time.Second {
+	if c.Kind != "" || !p.Renew || !uuidPattern.MatchString(r.HoldID) || !r.ClockSynchronized || !freshControllerTime(r.ControllerUTC) {
 		return false, node.ErrInvalid
 	}
 	var hold string

@@ -155,6 +155,9 @@ func changeUser(ctx context.Context, tx pgx.Tx, c node.UserChange, revision int6
 	if err != nil && !errors.Is(err, pgx.ErrNoRows) {
 		return node.ErrUnavailable
 	}
+	if exists && c.RecoveryImport != nil {
+		return node.ErrConflict
+	}
 	var hash string
 	if c.Hysteria2Password != "" {
 		hash, err = node.PasswordHash(c.Hysteria2Password)

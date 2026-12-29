@@ -381,7 +381,7 @@ paths:
   /api/v1/users/{name}:
     put:
       operationId: changeUser
-      summary: Commit a user creation or enable/disable intent
+      summary: Commit a user creation, recovery import or enable/disable intent
       parameters:
         - in: path
           name: name
@@ -404,7 +404,15 @@ paths:
               type: object
               additionalProperties: false
               required: [enabled, expectedRevision]
+              oneOf:
+                - not:
+                    required: [recoveryImport]
+                - required: [recoveryImport, uuid]
+                  not:
+                    required: [accessPolicy]
               properties:
+                recoveryImport:
+                  $ref: '#/components/schemas/RecoveryImport'
                 anytlsPassword:
                   $ref: '#/components/schemas/AnyTLSPassword'
                 hysteria2Password:
@@ -955,6 +963,13 @@ components:
               type: integer
               enum: [0, 1]
               description: Version 1 supports private file enrollment and push; 0 means no file watcher configured
+            recoveryImportVersion:
+              type: integer
+              enum: [1]
+              description: Managed creation-only import with local expiry and recovery holds
+            accessRecovery:
+              type: boolean
+              description: Supports explicit release of a recovery hold
             accessExpiry:
               type: boolean
               description: Supports durable local expiry and access-policy event reconciliation
@@ -978,11 +993,45 @@ components:
         lastHeartbeatAt: {type: string, format: date-time}
         committedSequence: {$ref: '#/components/schemas/TelemetrySequence'}
         heartbeatSequence: {$ref: '#/components/schemas/TelemetrySequence'}
+    RecoveryImport:
+      type: object
+      additionalProperties: false
+      required: [policyRevision, expiresAt, forceHold, expiryEnforced]
+      description: >
+        Creation only on a managed node with a configured listener. The name must be new
+        even among deleted users. Finite deadlines without continuity, forceHold and
+        enforced expiry create a durable recovery hold. Existing expiry takes priority.
+      properties:
+        policyRevision: {type: integer, format: int64, minimum: 0}
+        expiresAt:
+          type: string
+          nullable: true
+          format: date-time
+          description: UTC deadline ending in Z, or null for unlimited access
+        forceHold: {type: boolean}
+        expiryEnforced: {type: boolean}
+        continuity:
+          type: object
+          additionalProperties: false
+          required: [sourceFenced, clockSynchronized, controllerUtc]
+          description: >
+            Only for a planned handover after fencing the source and verifying the final
+            policy and expiry observations. The trusted controller asserts this evidence.
+          properties:
+            sourceFenced: {type: boolean, enum: [true]}
+            clockSynchronized: {type: boolean, enum: [true]}
+            controllerUtc: {type: string, format: date-time, pattern: 'Z$'}
+      anyOf:
+        - properties:
+            policyRevision: {minimum: 1}
+        - properties:
+            expiresAt: {type: string, nullable: true, enum: [null]}
+            expiryEnforced: {enum: [false]}
     AccessPolicyChange:
       type: object
       additionalProperties: false
       required: [revision, expiresAt, renew]
-      description: Omission preserves existing policy for legacy callers. Revision increases per user, independently of global expectedRevision. Only an explicit newer renewal clears the expiry latch; rotation requires renew=false and preserves desired enablement. Retrying an identical rotation policy does not clear a later latch.
+      description: Omission preserves existing policy for legacy callers. Revision increases per user, independently of global expectedRevision. A newer renewal clears an expiry latch only after any recovery hold is explicitly released. Rotation requires renew=false, no recovery object and preserves desired enablement.
       properties:
         revision: {type: integer, format: int64, minimum: 1}
         expiresAt:
@@ -992,6 +1041,15 @@ components:
         renew:
           type: boolean
           description: Explicit renewal; a non-null deadline must be in the future
+        recovery:
+          type: object
+          additionalProperties: false
+          required: [holdId, controllerUtc, clockSynchronized]
+          description: Explicit recovery release with renew=true and a newer policy revision
+          properties:
+            holdId: {type: string, format: uuid}
+            controllerUtc: {type: string, format: date-time}
+            clockSynchronized: {type: boolean, enum: [true]}
     UserOperation:
       type: object
       required: [revision, state]
@@ -1030,6 +1088,10 @@ components:
                 type: integer
                 format: int64
                 minimum: 0
+              recoveryHoldId: {type: string, format: uuid}
+              recoveryHoldRevision: {type: integer, format: int64, minimum: 0}
+              releasedRecoveryHoldId: {type: string, format: uuid}
+              recoveryReleasePolicyRevision: {type: integer, format: int64, minimum: 0}
               expiryEnforcedRevision:
                 type: integer
                 format: int64

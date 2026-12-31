@@ -30,6 +30,7 @@ func TestPostgresStartupReadiness(t *testing.T) {
 			&net.DNSError{IsTemporary: true},
 			&net.OpError{Op: "dial", Err: syscall.ECONNREFUSED},
 			&pgconn.PgError{Code: "57P03"},
+			errors.Join(&pgconn.PgError{Code: "57P03"}, syscall.ECONNREFUSED),
 		}
 		attempts := 0
 		err := waitForPostgres(t.Context(), func(context.Context) error {
@@ -61,6 +62,32 @@ func TestPostgresStartupFailsFastOnPermanentErrors(t *testing.T) {
 		if !errors.Is(err, failure) || attempts != 1 {
 			t.Fatal("permanent failure was retried or masked")
 		}
+	}
+}
+
+func TestPostgresStartupFailsFastOnMixedAddressErrors(t *testing.T) {
+	starting := &pgconn.PgError{Code: "57P03"}
+	for _, code := range []string{"28P01", "3D000", "42501"} {
+		t.Run(code, func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) {
+				permanent := &pgconn.PgError{Code: code}
+				failure := fmt.Errorf("connect: %w", errors.Join(
+					starting,
+					fmt.Errorf("fallback: %w", errors.Join(syscall.ECONNREFUSED, permanent)),
+				))
+				attempts := 0
+				err := waitForPostgres(t.Context(), func(context.Context) error {
+					attempts++
+					if attempts == 1 {
+						return failure
+					}
+					return nil
+				})
+				if attempts != 1 || !errors.Is(err, permanent) {
+					t.Fatalf("expected permanent error on first ping, got %d attempts", attempts)
+				}
+			})
+		})
 	}
 }
 

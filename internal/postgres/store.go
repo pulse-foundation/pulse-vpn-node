@@ -81,15 +81,25 @@ func waitForPostgres(ctx context.Context, ping func(context.Context) error) erro
 }
 
 func postgresStarting(err error) bool {
-	var pgErr *pgconn.PgError
-	if errors.As(err, &pgErr) {
-		return pgErr.Code == "57P03" // cannot_connect_now
+	switch cause := err.(type) {
+	case *pgconn.PgError:
+		return cause.Code == "57P03" // cannot_connect_now
+	case *net.DNSError:
+		return cause.IsTemporary || (cause.IsNotFound && cause.Name == "database")
+	case interface{ Unwrap() []error }:
+		// pgx joins failures across addresses. Every attempt must be retryable.
+		failures := cause.Unwrap()
+		for _, failure := range failures {
+			if !postgresStarting(failure) {
+				return false
+			}
+		}
+		return len(failures) > 0
+	case interface{ Unwrap() error }:
+		return postgresStarting(cause.Unwrap())
+	default:
+		return errors.Is(err, syscall.ECONNREFUSED)
 	}
-	var dnsErr *net.DNSError
-	if errors.As(err, &dnsErr) {
-		return dnsErr.IsTemporary || (dnsErr.IsNotFound && dnsErr.Name == "database")
-	}
-	return errors.Is(err, syscall.ECONNREFUSED)
 }
 
 func (s *Store) Close() { s.pool.Close() }

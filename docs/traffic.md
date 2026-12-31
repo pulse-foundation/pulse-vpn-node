@@ -1,7 +1,7 @@
 # Approximate per-user traffic
 
 Traffic accounting is available in PostgreSQL-managed mode. It uses the pinned Mihomo
-v1.19.35 and optional Hysteria 2 v2.14.1 without core patches or public controller ports.
+v1.19.36 and optional Hysteria 2 v2.14.1 without core patches or public controller ports.
 Run the explicit `migrate` command before starting the updated agent (the managed Compose migration
 service does this). Migration `002_traffic.sql` adds totals and checkpoints without modifying `001_users.sql`.
 Use the same local managed setup described in [live users](live-users.md).
@@ -46,7 +46,7 @@ consumers do not silently lose integer precision. The OpenAPI contract is in `ap
 
 Upload means client to destination; download means destination to client. These are VPN payload
 TCP/UDP bytes, not VPS interface traffic or a billable wire-byte total. The direction comes
-from the pinned [Mihomo trackers](https://github.com/MetaCubeX/mihomo/blob/v1.19.35/tunnel/statistic/tracker.go).
+from the pinned [Mihomo trackers](https://github.com/MetaCubeX/mihomo/blob/v1.19.36/tunnel/statistic/tracker.go).
 
 `observedAt` is the latest persisted sample time across the two current generations. It is
 `null` before either source has a sample. `hysteria2ObservedAt` accompanies fresh Hysteria 2
@@ -185,7 +185,7 @@ compare samples. Missing bytes are reported even when the probe passes. A failed
 overcount or unexpected change in the other user's totals fails the probe. The measurement
 covers this local TCP workload only.
 
-Mihomo v1.19.35 serves active trackers through [HTTP and WebSocket connections](https://github.com/MetaCubeX/mihomo/blob/v1.19.35/hub/route/connections.go).
+Mihomo v1.19.36 serves active trackers through [HTTP and WebSocket connections](https://github.com/MetaCubeX/mihomo/blob/v1.19.36/hub/route/connections.go).
 The [upstream proposal #3127](https://github.com/MetaCubeX/mihomo/pull/3127) changes WebSocket
 snapshots only. Node polls HTTP. The proposed stream includes closed trackers without a
 closed marker, so using these entries as active connections would inflate live counts.

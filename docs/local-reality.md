@@ -1,7 +1,7 @@
 # Local VLESS + REALITY
 
 Startup files configure one VLESS listener over raw TCP, with REALITY and `xtls-rprx-vision` for every
-configured user. Server and test client use unmodified Mihomo v1.19.35. The standard Compose
+configured user. Server and test client use unmodified Mihomo v1.19.36. The standard Compose
 launch includes PostgreSQL-backed [live users](live-users.md); direct file-only startup also remains supported.
 
 ## Reproducible connection test

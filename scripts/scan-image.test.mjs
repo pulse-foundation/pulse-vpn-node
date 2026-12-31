@@ -34,13 +34,17 @@ process.exit(gate ? Number(process.env.GATE_STATUS) : 0);
     Results: [
       {
         Class: 'lang-pkgs',
+        Target: `usr/local/bin/${options.binary ?? 'mihomo'}`,
+        Type: 'gobinary',
+        Packages: [{ Name: 'fixture' }],
         Vulnerabilities: [{ VulnerabilityID: 'CVE-fixture', Severity: options.severity ?? 'HIGH' }],
       },
     ],
   };
+  writeFileSync(calls, '');
   const result = spawnSync(
     'bash',
-    [script, 'upstream@sha256:fixture', report, options.mode ?? 'built-image'],
+    [script, options.image ?? 'upstream@sha256:fixture', report, options.mode ?? 'built-image', ...(options.binaries ?? [])],
     {
       encoding: 'utf8',
       env: {
@@ -62,6 +66,7 @@ process.exit(gate ? Number(process.env.GATE_STATUS) : 0);
     calls: readFileSync(calls, 'utf8')
       .trim()
       .split('\n')
+      .filter(Boolean)
       .map((line) => JSON.parse(line)),
   };
 };
@@ -127,4 +132,43 @@ test('malformed inventory is fatal instead of reporting no findings', (t) => {
   const result = runScan(t, { malformed: true });
   assert.notEqual(result.status, 0);
   assert.equal(result.calls.length, 2);
+});
+
+
+test('bundled binaries have independent reports and a Critical gate', (t) => {
+  const high = runScan(t, { binaries: ['mihomo'] });
+  assert.equal(high.status, 0, high.stderr);
+  assert.match(high.stdout, /::warning title=Bundled binary findings::mihomo: 1 High, 0 Critical/);
+  assert.deepEqual(
+    JSON.parse(readFileSync(`${high.report}.mihomo.json`, 'utf8')),
+    high.fixture.Results[0],
+  );
+  const critical = runScan(t, { severity: 'CRITICAL', binaries: ['mihomo'] });
+  assert.equal(critical.status, 1, critical.stderr);
+  assert.match(critical.stdout, /::error title=Critical bundled binary findings/);
+  assert.deepEqual(JSON.parse(readFileSync(`${critical.report}.json`, 'utf8')), critical.fixture);
+  assert.equal(critical.calls.at(-1).includes('--pkg-types'), true);
+});
+
+test('missing binary inventory fails even when the OS gate passes', (t) => {
+  const result = runScan(t, { binaries: ['mihomo', 'missing'] });
+  assert.equal(result.status, 1);
+  assert.match(result.stderr, /Missing binary inventory/);
+  assert.equal(result.calls.at(-1).includes('--pkg-types'), true);
+});
+
+test('a bundled binary cannot be marked as an advisory upstream service', (t) => {
+  const result = runScan(t, { mode: 'upstream-image', binaries: ['mihomo'] });
+  assert.notEqual(result.status, 0);
+});
+
+
+test('the PostgreSQL gosu inventory is mandatory and its findings are advisory', (t) => {
+  const options = { image: 'postgres:17-alpine@sha256:fixture', mode: 'upstream-image' };
+  const result = runScan(t, { ...options, binary: 'gosu', severity: 'CRITICAL' });
+  assert.equal(result.status, 0, result.stderr);
+  assert.match(result.stdout, /::warning title=Bundled binary findings::gosu: 0 High, 1 Critical/);
+  assert.deepEqual(JSON.parse(readFileSync(`${result.report}.gosu.json`, 'utf8')), result.fixture.Results[0]);
+  assert.equal(result.calls.length, 2);
+  assert.equal(runScan(t, options).status, 1);
 });

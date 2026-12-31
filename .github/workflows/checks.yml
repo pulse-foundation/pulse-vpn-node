@@ -66,10 +66,16 @@ jobs:
       - name: Scan the verified image and its PostgreSQL service
         shell: bash
         run: |
-          database=$(awk '$1 == "image:" && $2 ~ /^postgres:/ {print $2}' compose.yaml)
-          test -n "$database"
+          database=$(docker compose -f compose.yaml config --format json | jq -er '.services.database.image')
+          [[ "$database" =~ ^postgres:17-alpine@sha256:[a-f0-9]{64}$ ]]
+          lab=$(docker compose -f compose.yaml -f tests/integration/compose.yaml config --format json)
+          test "$(jq -er '.services.database.image' <<< "$lab")" = "$database"
+          test "$(jq -er '.services.node.image' <<< "$lab")" = pulse-vpn-node:integration-test
+          core=$(awk '$1 == "FROM" && $3 == "AS" && $4 == "core" {print $2}' Dockerfile)
+          [[ "$core" =~ ^metacubex/mihomo:v[0-9.]+@sha256:[a-f0-9]{64}$ ]]
+          test "$(jq -er '.services.client.image' <<< "$lab")" = "$core"
           status=0
-          bash scripts/scan-image.sh pulse-vpn-node:integration-test "$RUNNER_TEMP/security-reports/node" built-image || status=1
+          bash scripts/scan-image.sh pulse-vpn-node:integration-test "$RUNNER_TEMP/security-reports/node" built-image mihomo hysteria || status=1
           bash scripts/scan-image.sh "$database" "$RUNNER_TEMP/security-reports/postgres" upstream-image || status=1
           exit "$status"
       - name: Save full security inventories and readable reports

@@ -26,6 +26,8 @@ func TestTelemetryRotationReloadsWithoutRestartAndJoins(t *testing.T) {
 		buffer, _ := telemetry.NewBuffer()
 		var mu sync.Mutex
 		heartbeat := uint64(0)
+		var registeredRun string
+		releases := 0
 		seen := map[string]int{}
 		transport := deliveryRoundTrip(func(r *http.Request) (*http.Response, error) {
 			var body map[string]json.RawMessage
@@ -36,6 +38,18 @@ func TestTelemetryRotationReloadsWithoutRestartAndJoins(t *testing.T) {
 			_ = json.Unmarshal(body["runId"], &run)
 			mu.Lock()
 			defer mu.Unlock()
+			if strings.HasSuffix(r.URL.Path, "/runs") {
+				registeredRun = run
+			}
+			if r.URL.Path == "/api/v1/node-ingest/release" {
+				releases++
+				if r.Method != http.MethodPost || r.Header.Get("Authorization") != "Bearer synthetic-new-credential" ||
+					run != registeredRun || run == "" || len(body) != 5 ||
+					string(body["schemaVersion"]) != "1" || string(body["sessionId"]) != `"8a80bd53-dc79-46a8-ad11-a8fa066148e2"` ||
+					string(body["enrollmentGeneration"]) != `"4c9bc671-b3e3-40f9-89ab-cf8682ce7f8e"` || body["sentAt"] == nil {
+					t.Error("shutdown did not release the registered run with the current credential")
+				}
+			}
 			if strings.HasSuffix(r.URL.Path, "heartbeat") {
 				var seq string
 				_ = json.Unmarshal(body["heartbeatSequence"], &seq)
@@ -73,7 +87,7 @@ func TestTelemetryRotationReloadsWithoutRestartAndJoins(t *testing.T) {
 		time.Sleep(6 * time.Second)
 		synctest.Wait()
 		mu.Lock()
-		if seen["Bearer synthetic-new-credential"] != 1 || heartbeat != 2 {
+		if seen["Bearer synthetic-new-credential"] != 1 || heartbeat != 2 || releases != 0 {
 			t.Error("rotation did not continue run sequence using new credential")
 		}
 		old := seen["Bearer synthetic-old-credential"]
@@ -90,6 +104,11 @@ func TestTelemetryRotationReloadsWithoutRestartAndJoins(t *testing.T) {
 		}
 		stop()
 		synctest.Wait()
+		mu.Lock()
+		defer mu.Unlock()
+		if releases != 1 {
+			t.Error("expected exactly one release on shutdown")
+		}
 	})
 }
 

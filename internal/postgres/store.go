@@ -9,8 +9,10 @@ import (
 	"embed"
 	"encoding/json"
 	"errors"
+	"net"
 	"regexp"
 	"strings"
+	"syscall"
 	"time"
 
 	"github.com/jackc/pgx/v5"
@@ -55,12 +57,41 @@ func Open(ctx context.Context, dsn string) (*Store, error) {
 	if err != nil {
 		return nil, node.ErrUnavailable
 	}
-	if err := pool.Ping(ctx); err != nil {
+	if err := waitForPostgres(ctx, pool.Ping); err != nil {
 		pool.Close()
 		return nil, node.ErrUnavailable
 	}
 	return &Store{pool: pool}, nil
 }
+
+// Docker can restart the agent before the database service has a DNS record
+// or accepts connections. Retry readiness only, within Open's original budget.
+func waitForPostgres(ctx context.Context, ping func(context.Context) error) error {
+	for {
+		err := ping(ctx)
+		if err == nil || !postgresStarting(err) {
+			return err
+		}
+		select {
+		case <-ctx.Done():
+			return ctx.Err()
+		case <-time.After(250 * time.Millisecond):
+		}
+	}
+}
+
+func postgresStarting(err error) bool {
+	var pgErr *pgconn.PgError
+	if errors.As(err, &pgErr) {
+		return pgErr.Code == "57P03" // cannot_connect_now
+	}
+	var dnsErr *net.DNSError
+	if errors.As(err, &dnsErr) {
+		return dnsErr.IsTemporary || (dnsErr.IsNotFound && dnsErr.Name == "database")
+	}
+	return errors.Is(err, syscall.ECONNREFUSED)
+}
+
 func (s *Store) Close() { s.pool.Close() }
 
 var schemaMigrationFiles = []string{

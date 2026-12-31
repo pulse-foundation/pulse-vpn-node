@@ -47,6 +47,45 @@ func startTestExporter(t *testing.T, buffer *Buffer, transport http.RoundTripper
 	t.Cleanup(stop)
 	return exporter, stop
 }
+func TestExporterReleaseIsBoundedAndBestEffort(t *testing.T) {
+	for _, scenario := range []string{"unregistered", "older receiver", "timeout"} {
+		t.Run(scenario, func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) {
+				buffer, _ := NewBuffer()
+				releases := 0
+				exporter, stop := startTestExporter(t, buffer, exportRoundTrip(func(r *http.Request) (*http.Response, error) {
+					if r.URL.Path == "/api/v1/node-ingest/release" {
+						releases++
+						if scenario == "timeout" {
+							<-r.Context().Done()
+							return nil, r.Context().Err()
+						}
+						return exportResponse(http.StatusNotFound, nil), nil
+					}
+					if scenario == "unregistered" {
+						return exportResponse(http.StatusConflict, map[string]string{"code": "run_conflict"}), nil
+					}
+					var body map[string]json.RawMessage
+					_ = json.NewDecoder(r.Body).Decode(&body)
+					return exportResponse(http.StatusOK, exportACKFor(body, "0", "1")), nil
+				}))
+				synctest.Wait()
+				stop()
+				ctx, cancel := context.WithCancel(t.Context())
+				cancel()
+				start := time.Now()
+				exporter.Release(ctx)
+				if scenario == "unregistered" && releases != 0 || scenario != "unregistered" && releases != 1 {
+					t.Fatal("release attempted without ownership or retried")
+				}
+				if scenario == "timeout" && time.Since(start) != 2*time.Second {
+					t.Fatal("shutdown release did not use its independent deadline")
+				}
+			})
+		})
+	}
+}
+
 func TestExporterBacklogHasFreshIndependentHeartbeat(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		b, _ := NewBuffer()

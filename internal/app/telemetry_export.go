@@ -34,17 +34,24 @@ func (d *telemetryDelivery) run(ctx context.Context, path string, buffer *teleme
 	var installed *telemetry.ExportConfig
 	var stop context.CancelFunc
 	var finished chan struct{}
-	stopActive := func() {
+	stopActive := func() *telemetry.Exporter {
 		if stop != nil {
 			stop()
 			<-finished
 			stop = nil
 		}
 		d.mu.Lock()
+		active := d.active
 		d.active = nil
 		d.mu.Unlock()
+		return active
 	}
-	defer stopActive()
+	// Enrollment reloads reuse the same run. Only the process owner releases it.
+	defer func() {
+		if active := stopActive(); active != nil {
+			active.Release(ctx)
+		}
+	}()
 	for ctx.Err() == nil {
 		cfg, err := config.LoadTelemetryExport(path)
 		d.mu.Lock()

@@ -126,6 +126,10 @@ The main file publishes VPN TCP **443** by default (`PULSE_NODE_VPN_BIND` / `PUL
 while management stays on loopback port 18080. PostgreSQL has no host port; the core controller
 stays inside the container. Node and database restart unless explicitly stopped. The node runs
 without root, added capabilities, a writable root filesystem or a Docker socket.
+After a host reboot Docker may start the agent before PostgreSQL is ready. The agent
+retries connection refusal, temporary DNS failures and PostgreSQL startup responses
+within the ten-second connection budget. Authentication, schema and initialization
+errors fail startup immediately.
 
 Use the same files, project name and environment for subsequent `logs`, `up` and `down` commands.
 `down` preserves the database volume; **do not use `down --volumes` for a persistent node**.
@@ -234,13 +238,18 @@ disables delivery. Invalid files stop only delivery and expose a safe status cod
 The watcher reloads within five seconds, cancels and joins the previous sender,
 and resumes the same telemetry run and acknowledged sequences after rotation.
 
-The receiver contract uses `/runs`, `/heartbeat`, `/samples` with schema version 1,
+The receiver contract uses `/runs`, `/heartbeat`, `/samples` and `/release` with schema version 1,
 decimal uint64 sequences and committed ACKs. Heartbeat runs every 30 seconds
 with ±3 seconds jitter independently of history retries. Pages are limited to 64
 records/512 KiB; retry backoff is 1–60 seconds and retained history stays bounded
 by the existing 15-minute RAM buffer. Redirects, proxies, loopback/link-local
 receiver destinations and invalid TLS certificates are rejected. DNS addresses
 are checked at each dial. Receiver failures do not stop sampling or VPN service.
+On graceful shutdown the agent joins the sender and makes one authenticated
+`/release` request for the registered generation, run and session with a two-second
+deadline. This permits immediate registration after restart. Enrollment reloads
+keep the run active. Upgrade the receiver first. Older receivers, failed requests
+and abrupt stops rely on the existing 90-second lease.
 Configure explicit permitted direct probe targets in the telemetry file; the
 generic example intentionally does not contact third-party targets by default.
 `/api/v1/status` reports `capabilities.telemetryPushVersion` and cached

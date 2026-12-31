@@ -4,7 +4,7 @@ FROM scratch AS hysteria-arm64
 ADD --chmod=0555 --checksum=sha256:01dc94b66fbe0b59e8ccfcc9884bf86436f705aa85d5ad91b41e4392edc2ac18 https://github.com/HyNetworks/hysteria/releases/download/app/v2.14.1/hysteria-linux-arm64 /hysteria
 FROM hysteria-${TARGETARCH} AS hysteria
 
-FROM metacubex/mihomo:v1.19.35@sha256:7f176a7a6d3f7b6a96aef3c3c811962c58e95e2508f30f6d5fc4a1d9f5936c40 AS core
+FROM metacubex/mihomo:v1.19.36@sha256:56cc59a16cd78486be9d02b48a3d43ce2581c49e3392f16022ce8b79a6599cfd AS core
 FROM golang:1.27-bookworm@sha256:d545147393d9f53226bb60624f0f53a6173493c9d3eb456ec800e15b9152036e AS check
 WORKDIR /src
 ENV GOTOOLCHAIN=local

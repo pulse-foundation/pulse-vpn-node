@@ -1,7 +1,7 @@
 # Live user management
 
 Managed connection and user state require the node's own PostgreSQL database. A fresh managed node
-may start idle with no VPN listener. Mihomo v1.19.35 serves the selected TCP protocol. The [optional Hysteria 2 adapter](hysteria2.md) shares its access policy. The API commits desired state; an
+may start idle with no VPN listener. Mihomo v1.19.36 serves the selected TCP protocol. The [optional Hysteria 2 adapter](hysteria2.md) shares its access policy. The API commits desired state; an
 application-owned reconciler validates and reloads the running core, without restarting its process.
 Changing users recreates the TCP listener internally: established unrelated TCP/UDP sessions are
 tested for continuity, but a simultaneous new handshake may need to retry during listener replacement.

@@ -120,7 +120,7 @@ flows only from that activation and active identities. Listener verification and
 listener name and connection ID. Pooled parents may outlive an empty tracker sample. Test a real
 transfer with the new profile and rejection of the old one before distributing profiles. Local
 verification establishes listener ownership and reachability inside the container. The
-[local lab](live-users.md) uses pinned Mihomo v1.19.35 and synthetic users.
+[local lab](live-users.md) uses pinned Mihomo v1.19.36 and synthetic users.
 
 ## Upgrade and restore
 

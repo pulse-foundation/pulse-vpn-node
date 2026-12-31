@@ -46,7 +46,7 @@ P-256 CA and issues an IP SAN leaf with the complete chain. Leaf keys change on 
 the agent renews the leaf before expiry under the same CA. The CA lasts ten years. Plan a
 new trust anchor and client profile rollout before the final month of its lifetime.
 
-For Mihomo v1.19.35, use the SHA-256 fingerprint of the CA certificate DER and set
+For Mihomo v1.19.36, use the SHA-256 fingerprint of the CA certificate DER and set
 `name-cert-verify` to the server IP. For sing-box, set `tls.certificate` to the public CA PEM
 and `tls.server_name` to the IP. Keep TLS verification enabled. A leaf fingerprint would
 break after restart.

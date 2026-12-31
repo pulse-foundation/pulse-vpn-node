@@ -25,6 +25,10 @@ type runRegistration struct {
 	exportEnvelope
 	ExpectedSession *string `json:"expectedSession"`
 }
+type runRelease struct {
+	exportEnvelope
+	SessionID string `json:"sessionId"`
+}
 type heartbeatState struct {
 	Build   buildinfo.Info `json:"build"`
 	Runtime RuntimeInfo    `json:"runtime"`

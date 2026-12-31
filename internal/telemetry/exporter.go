@@ -245,6 +245,19 @@ func nextFailureDelay(failure *deliveryError, backoff *time.Duration, random fun
 	}
 	return max(time.Second, min(time.Minute, delay))
 }
+
+// Release is best effort after Run has joined on process shutdown. An older
+// receiver or an interrupted request falls back to the receiver's lease.
+func (e *Exporter) Release(ctx context.Context) {
+	if e.session == "" {
+		return
+	}
+	ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 2*time.Second)
+	defer cancel()
+	defer e.client.CloseIdleConnections()
+	_, _ = e.post(ctx, "/release", runRelease{e.envelope(), e.session})
+}
+
 func (e *Exporter) Run(ctx context.Context) {
 	defer e.client.CloseIdleConnections()
 	nextHeartbeat, nextHistory := e.now(), e.now()

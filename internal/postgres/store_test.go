@@ -6,17 +6,108 @@ import (
 	"encoding/hex"
 	"errors"
 	"fmt"
+	"net"
 	"net/url"
 	"os"
 	"strings"
 	"sync"
+	"syscall"
 	"testing"
+	"testing/synctest"
+	"time"
 
+	"github.com/jackc/pgx/v5/pgconn"
 	"github.com/jackc/pgx/v5/pgxpool"
 	"github.com/pulse-foundation/pulse-vpn-node/internal/node"
 )
 
 const testUUID = "f47ac10b-58cc-4372-a567-0e02b2c3d479"
+
+func TestPostgresStartupReadiness(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		failures := []error{
+			&net.DNSError{Name: "database", IsNotFound: true},
+			&net.DNSError{IsTemporary: true},
+			&net.OpError{Op: "dial", Err: syscall.ECONNREFUSED},
+			&pgconn.PgError{Code: "57P03"},
+			errors.Join(&pgconn.PgError{Code: "57P03"}, syscall.ECONNREFUSED),
+		}
+		attempts := 0
+		err := waitForPostgres(t.Context(), func(context.Context) error {
+			attempts++
+			if attempts <= len(failures) {
+				return fmt.Errorf("connect: %w", failures[attempts-1])
+			}
+			return nil
+		})
+		if err != nil || attempts != len(failures)+1 {
+			t.Fatal("startup did not recover from transient database unavailability")
+		}
+	})
+}
+
+func TestPostgresStartupFailsFastOnPermanentErrors(t *testing.T) {
+	for _, failure := range []error{
+		&pgconn.PgError{Code: "28P01"},
+		&pgconn.PgError{Code: "3D000"},
+		&pgconn.PgError{Code: "42501"},
+		&net.DNSError{Name: "unknown.example", IsNotFound: true},
+		errors.New("invalid TLS configuration"),
+	} {
+		attempts := 0
+		err := waitForPostgres(t.Context(), func(context.Context) error {
+			attempts++
+			return failure
+		})
+		if !errors.Is(err, failure) || attempts != 1 {
+			t.Fatal("permanent failure was retried or masked")
+		}
+	}
+}
+
+func TestPostgresStartupFailsFastOnMixedAddressErrors(t *testing.T) {
+	starting := &pgconn.PgError{Code: "57P03"}
+	for _, code := range []string{"28P01", "3D000", "42501"} {
+		t.Run(code, func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) {
+				permanent := &pgconn.PgError{Code: code}
+				failure := fmt.Errorf("connect: %w", errors.Join(
+					starting,
+					fmt.Errorf("fallback: %w", errors.Join(syscall.ECONNREFUSED, permanent)),
+				))
+				attempts := 0
+				err := waitForPostgres(t.Context(), func(context.Context) error {
+					attempts++
+					if attempts == 1 {
+						return failure
+					}
+					return nil
+				})
+				if attempts != 1 || !errors.Is(err, permanent) {
+					t.Fatalf("expected permanent error on first ping, got %d attempts", attempts)
+				}
+			})
+		})
+	}
+}
+
+func TestPostgresStartupStopsAtCancellationOrDeadline(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		ctx, cancel := context.WithCancel(t.Context())
+		time.AfterFunc(time.Millisecond, cancel)
+		ping := func(context.Context) error { return syscall.ECONNREFUSED }
+		start := time.Now()
+		if err := waitForPostgres(ctx, ping); !errors.Is(err, context.Canceled) || time.Since(start) != time.Millisecond {
+			t.Fatal("startup did not stop promptly on cancellation")
+		}
+		ctx, cancel = context.WithTimeout(t.Context(), time.Second)
+		defer cancel()
+		start = time.Now()
+		if err := waitForPostgres(ctx, ping); !errors.Is(err, context.DeadlineExceeded) || time.Since(start) != time.Second {
+			t.Fatal("startup exceeded the caller deadline")
+		}
+	})
+}
 
 func TestInitializeNormalizesValidSeedUUIDCase(t *testing.T) {
 	store, _ := testStore(t)
